@@ -46,6 +46,8 @@ export interface OrganizationSettings {
   usdInrRate: number;
   /** Set once every name already in the books has a folder. */
   foldersLinked?: boolean;
+  /** Set once shared folders have been split by company. */
+  foldersPerCompany?: boolean;
 }
 
 export interface Company {

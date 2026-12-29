@@ -10,15 +10,17 @@ const PLURAL: Record<PartyKind, string> = { client: 'Clients', vendor: 'Vendors'
 
 export interface PartyActions {
   /** Opens the add form over the current screen. Gives the saved name, or null when cancelled. */
-  add: (name: string, kind: PartyKind, area?: PermissionKey) => Promise<string | null>;
+  add: (name: string, kind: PartyKind, companyId: string, area?: PermissionKey) => Promise<string | null>;
   /** The folder's own spelling of a name. An unknown name must be added first; null when that is cancelled. */
-  ensure: (name: string, kind: PartyKind, area?: PermissionKey) => Promise<string | null>;
+  ensure: (name: string, kind: PartyKind, companyId: string, area?: PermissionKey) => Promise<string | null>;
 }
 export const PartyContext = createContext<PartyActions>({ add: async () => null, ensure: async () => null });
 export const useParties = () => useContext(PartyContext);
 
 interface Props extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'list'> {
   kind: PartyKind;
+  /** The company this entry is for: only its folders are offered. */
+  companyId: string;
   value: string;
   onChange: (name: string) => void;
   /** Permission that covers this form, so someone who may use it may also add a name from it. */
@@ -28,7 +30,7 @@ interface Props extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value
 }
 
 /** A name box that lists only names with a folder, and adds a new one without leaving the screen. */
-export const PartyPicker: React.FC<Props> = ({ kind, value, onChange, area, compact, readOnly, onKeyDown, ...rest }) => {
+export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange, area, compact, readOnly, onKeyDown, ...rest }) => {
   const { state } = useFinance();
   const { add } = useParties();
   const [open, setOpen] = useState(false);
@@ -39,9 +41,9 @@ export const PartyPicker: React.FC<Props> = ({ kind, value, onChange, area, comp
   /** Focus comes back by itself when the add form closes; that must not open the list again. */
   const quiet = useRef(false);
   const listId = useId();
-  const known = findFolder(state.folders, value);
+  const known = findFolder(state.folders, value, companyId);
   const q = typed ? value.trim().toLowerCase() : '';
-  const groups = partyGroups(state, kind);
+  const groups = partyGroups(state, kind, companyId);
   const hit = (f: FolderItem) => !q || f.name.toLowerCase().includes(q);
   const main = groups.main.filter(hit);
   // Vendors in an employee list would only confuse; they still turn up in a search.
@@ -92,7 +94,7 @@ export const PartyPicker: React.FC<Props> = ({ kind, value, onChange, area, comp
   const addNew = async () => {
     setOpen(false);
     quiet.current = true;
-    const saved = await add(fresh, kind, area);
+    const saved = await add(fresh, kind, companyId, area);
     if (saved) onChange(saved);
     window.setTimeout(() => (quiet.current = false), 150);
   };
@@ -168,7 +170,7 @@ export const PartyPicker: React.FC<Props> = ({ kind, value, onChange, area, comp
       )}
       {!compact && !open && fresh && !readOnly && (
         <p className="text-[11px] text-[#b45309]">
-          Not in your folders yet.{' '}
+          Not in this company's folders yet.{' '}
           <button type="button" onClick={() => void addNew()} className="font-semibold text-[#004cb6] underline">
             Add now
           </button>

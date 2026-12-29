@@ -7,7 +7,7 @@ import type { AccountType, BankAccount } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { CompanyOptions, TransferForm, useStartCompany } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
-import { AccountOptions, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, RowMenu, SearchBox, Section, Strip, Table, Toolbar, Two, accountTail, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePeriods } from '../ui/Kit';
+import { AccountOptions, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, RowMenu, SearchBox, Section, Strip, Table, Toolbar, Two, accountTail, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePeriods, useCompanySwitch } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const KINDS: Array<[AccountType, string, string, typeof Landmark]> = [
@@ -224,6 +224,7 @@ export const BankingPage: React.FC = () => {
   const count = (t: AccountType) => accounts.filter((a) => a.type === t).length;
 
   const acc = state.accounts.find((a) => a.id === openId);
+  useCompanySwitch(acc && [acc.companyId], () => setOpenId(null));
   const lines = useMemo(() => {
     if (!acc) return [];
     // Balance after each entry, oldest to newest, then shown newest first.

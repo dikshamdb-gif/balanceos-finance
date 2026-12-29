@@ -1,14 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Tags } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { folderCompanies } from '../../lib/loanEdits';
 import { cashLegs, inPeriod } from '../../lib/ledger';
 import type { FolderItem, StartAt, TagItem, Transaction } from '../../types/finance';
 import { formatDisplayDate, formatINR } from '../../utils/format';
 import { FolderForm } from '../forms/PartyDialog';
 import { Badge, TAG_TONE } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useConfirm, usePaged, usePeriods } from '../ui/Kit';
+import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useCompanySwitch, useConfirm, usePaged, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const TagForm: React.FC<{ tag?: TagItem; onDone: () => void }> = ({ tag, onDone }) => {
@@ -116,25 +115,26 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const [tagsOpen, setTagsOpen] = useState(false);
 
   const co = state.selectedCompanyId;
-  // One name can be used by several companies: it shows in each of them, with that company's entries.
-  const usedIn = useMemo(() => folderCompanies(state), [state.folders, state.transactions, state.invoices, state.facilities, state.employeeLoans]);
+  const showCompany = co === 'all' && state.companies.length > 1;
+  const companyOf = (id: string) => state.companies.find((c) => c.id === id)?.name || '—';
   const stats = useMemo(() => {
     const byFolder = new Map<string, Transaction[]>();
-    for (const t of state.transactions) if (t.folderId && (co === 'all' || t.companyId === co)) byFolder.set(t.folderId, [...(byFolder.get(t.folderId) || []), t]);
+    for (const t of state.transactions) if (t.folderId) byFolder.set(t.folderId, [...(byFolder.get(t.folderId) || []), t]);
     const sum = (list: Transaction[], type: string) => list.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0);
     return state.folders.map((folder) => {
       const txns = byFolder.get(folder.id) || [];
       return { folder, txns, income: sum(txns, 'Income'), spend: sum(txns, 'Expense'), tag: state.tags.find((t) => t.id === folder.tagId) };
     });
-  }, [state.folders, state.tags, state.transactions, co]);
+  }, [state.folders, state.tags, state.transactions]);
   const q = search.trim().toLowerCase();
-  const rows = stats.filter(({ folder: f }) => (co === 'all' || usedIn.get(f.id)?.has(co)) && (!q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q)));
+  const mine = stats.filter((x) => co === 'all' || x.folder.companyId === co);
+  const rows = mine.filter(({ folder: f }) => !q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q));
   const paged = usePaged(rows, 10, `${q}|${state.selectedCompanyId}`);
   const open = stats.find((x) => x.folder.id === openId);
+  useCompanySwitch(open && [open.folder.companyId], () => setOpenId(null));
 
-  const entriesOf = (id: string) => state.transactions.filter((t) => t.folderId === id).length;
   const remove = async (x: (typeof stats)[number]) => {
-    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: entriesOf(x.folder.id) ? `Its ${entriesOf(x.folder.id)} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id)) setOpenId(null);
+    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: x.txns.length ? `Its ${x.txns.length} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id)) setOpenId(null);
   };
   const modals = (
     <>
@@ -158,7 +158,7 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
     const sum = (type: string) => formatINR(inMonth.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0));
     return (
       <div className="space-y-5">
-        <PageHead title={open.folder.name} sub={open.folder.description} onBack={() => setOpenId(null)} chips={open.tag && <Badge label={open.tag.name} tone={TAG_TONE[open.tag.color]} />}>
+        <PageHead title={open.folder.name} sub={[state.companies.length > 1 && companyOf(open.folder.companyId), open.folder.description].filter(Boolean).join(' • ')} onBack={() => setOpenId(null)} chips={open.tag && <Badge label={open.tag.name} tone={TAG_TONE[open.tag.color]} />}>
           <SearchBox label="Search this folder" value={find} onChange={setFind} />
           <MonthPager value={period} onChange={setPeriod} />
           <RowMenu
@@ -220,14 +220,15 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
       </Toolbar>
       <div className={`${card} overflow-hidden`}>
         <Table
-          heads={['Name', 'Description', 'Last Transaction (₹)', 'Action>']}
-          empty={!rows.length && (state.folders.length ? <EmptyState title="No folder matches" text="Try another search." /> : <EmptyState title="No folders yet" text="Add your clients, vendors and employees here, or while making an entry." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
+          heads={['Name', ...(showCompany ? ['Company'] : []), 'Description', 'Last Transaction (₹)', 'Action>']}
+          empty={!rows.length && (mine.length ? <EmptyState title="No folder matches" text="Try another search." /> : <EmptyState title="No folders yet" text="Add your clients, vendors and employees here, or while making an entry." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
         >
           {paged.shown.map((x) => (
             <tr key={x.folder.id} onClick={() => setOpenId(x.folder.id)} className={rowCls}>
               <td className="whitespace-nowrap font-medium">
                 {x.folder.name} {x.tag && <Badge label={x.tag.name} tone={TAG_TONE[x.tag.color]} className="ml-2" />}
               </td>
+              {showCompany && <td className="text-[#475569]">{companyOf(x.folder.companyId)}</td>}
               <td className="text-[#475569]">{x.folder.description || '—'}</td>
               <td className="whitespace-nowrap">
                 {x.txns[0] ? (

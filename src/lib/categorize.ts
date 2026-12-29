@@ -51,10 +51,11 @@ export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.
 export const facilityLeft = (f: BorrowLendFacility) => round2(f.principalAmount - f.settledAmount);
 
 type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies'>;
-/** What the second box offers for a kind that points at an existing record. `name` is what to look for in a narration. */
-export function targetsFor(s: Books, kind: BankKind, accountId: string): Array<{ id: string; label: string; name: string; left?: number }> {
+/** What the second box offers for a kind that points at an existing record of the account's company. `name` is what to look for in a narration; `keep` is the record already chosen. */
+export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = ''): Array<{ id: string; label: string; name: string; left?: number }> {
   const { pick } = KINDS[kind];
   const companyId = s.accounts.find((a) => a.id === accountId)?.companyId;
+  const own = (x: { id: string; companyId: string }) => !companyId || x.companyId === companyId || x.id === keep;
   const money = (n: number) => `₹ ${n.toLocaleString('en-IN')} left`;
   if (pick === 'account' || pick === 'other-company')
     return s.accounts
@@ -64,13 +65,13 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string): Array<{
         return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };
       });
   if (pick === 'partner') return s.partners.map((p) => ({ id: p.id, label: p.name, name: p.name }));
-  if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active').map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(round2(l.principalAmount - l.recoveredAmount))})`, name: l.employeeName, left: round2(l.principalAmount - l.recoveredAmount) }));
+  if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active' && own(l)).map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(round2(l.principalAmount - l.recoveredAmount))})`, name: l.employeeName, left: round2(l.principalAmount - l.recoveredAmount) }));
   if (pick === 'facility')
     return s.facilities
       .filter(
         (f) =>
           f.status === 'Active' &&
-          (kind === 'borrow-repay' ? f.nature === 'Borrowing' : kind === 'lend-back' ? f.nature === 'Lending' : f.nature === 'Inter-Company' && (kind === 'inter-repay-out' ? f.toCompanyId : f.companyId) === companyId)
+          (kind === 'borrow-repay' ? f.nature === 'Borrowing' && own(f) : kind === 'lend-back' ? f.nature === 'Lending' && own(f) : f.nature === 'Inter-Company' && (kind === 'inter-repay-out' ? f.toCompanyId : f.companyId) === companyId)
       )
       .map((f) => ({ id: f.id, label: `${f.partyName} — ${f.code} (${money(facilityLeft(f))})`, name: f.partyName, left: facilityLeft(f) }));
   return [];
@@ -93,8 +94,10 @@ export function partyIn(narration: string, folders: FolderItem[]): string {
 /** A first guess from the narration. It is only shown, never booked by itself unless the other box could be filled too. */
 export function suggest(s: Books & Pick<AppState, 'folders' | 'invoices'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
   const t = narration.toLowerCase();
+  const companyId = s.accounts.find((a) => a.id === accountId)?.companyId;
+  const mine = (x: { companyId: string }) => !companyId || x.companyId === companyId;
   const staff = /\b(employee|staff)\b/.test(t) && /\b(loan|advance|emi)\b/.test(t) && !/salary|reimburs/.test(t);
-  const inv = dir === 'in' ? s.invoices.find((i) => i.status !== 'Paid' && i.invoiceNo.length > 4 && t.includes(i.invoiceNo.toLowerCase())) : undefined;
+  const inv = dir === 'in' ? s.invoices.find((i) => mine(i) && i.status !== 'Paid' && i.invoiceNo.length > 4 && t.includes(i.invoiceNo.toLowerCase())) : undefined;
   if (inv) return { ...startChoice('income'), party: inv.client, invoiceId: inv.id };
   const own = /\b(self|own account|sweep)\b|transfer (to|from) .*(account|a\/c)|inter.?bank/.test(t);
   const has = (k: BankKind) => targetsFor(s, k, accountId).length > 0;
@@ -116,7 +119,7 @@ export function suggest(s: Books & Pick<AppState, 'folders' | 'invoices'>, narra
         ];
   const kind = rules.find(([yes, k]) => yes && (!KINDS[k].pick || has(k)))?.[1] || (dir === 'out' ? 'expense' : 'income');
   const c = startChoice(kind);
-  if (KINDS[kind].party) return { ...c, party: partyIn(narration, s.folders) };
+  if (KINDS[kind].party) return { ...c, party: partyIn(narration, s.folders.filter(mine)) };
   const named = targetsFor(s, kind, accountId).filter((x) => x.name.length > 3 && t.includes(x.name.toLowerCase()));
   return named.length === 1 ? { ...c, target: named[0].id } : c;
 }

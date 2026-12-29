@@ -1,17 +1,18 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useFinance, type PermissionKey } from '../../context/FinanceContext';
-import { findFolder, tagFor, type PartyKind } from '../../lib/parties';
+import { findFolder, folderInUse, tagFor, type PartyKind } from '../../lib/parties';
 import type { FolderItem } from '../../types/finance';
 import { Field, FormFoot, linkBtn } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 import { PARTY_NOUN, PartyContext, type PartyActions } from '../ui/PartyPicker';
 import { CompanyOptions, useStartCompany } from './Forms';
 
-export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string; tagId: string }; area?: PermissionKey; onDone: () => void; onSaved?: (name: string) => void; onTags?: () => void }> = ({ folder, start, area, onDone, onSaved, onTags }) => {
+export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string; tagId: string; companyId: string }; area?: PermissionKey; onDone: () => void; onSaved?: (name: string) => void; onTags?: () => void }> = ({ folder, start, area, onDone, onSaved, onTags }) => {
   const { state, addFolder, updateFolder } = useFinance();
   const company = useStartCompany();
   const tags = state.tags.filter((t) => t.active || t.id === folder?.tagId);
-  const [f, setF] = useState({ name: folder?.name || start?.name || '', tagId: folder?.tagId || start?.tagId || '', description: folder?.description || '', companyId: folder?.companyId || company });
+  const [f, setF] = useState({ name: folder?.name || start?.name || '', tagId: folder?.tagId || start?.tagId || '', description: folder?.description || '', companyId: folder?.companyId || start?.companyId || company });
+  const fixed = Boolean(start) || Boolean(folder && folderInUse(state, folder));
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   return (
     <form
@@ -45,8 +46,8 @@ export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string;
         )}
       </div>
       {state.companies.length > 1 && (
-        <Field label="Company">
-          <select value={f.companyId} onChange={(e) => set({ companyId: e.target.value })}>
+        <Field label="Company" hint={folder && fixed ? 'It has entries, so its company can not change.' : undefined}>
+          <select disabled={fixed} value={f.companyId} onChange={(e) => set({ companyId: e.target.value })}>
             <CompanyOptions />
           </select>
         </Field>
@@ -64,7 +65,7 @@ export const PartyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const { state } = useFinance();
   const live = useRef(state);
   live.current = state;
-  const [ask, setAsk] = useState<{ name: string; kind: PartyKind; area?: PermissionKey } | null>(null);
+  const [ask, setAsk] = useState<{ name: string; kind: PartyKind; companyId: string; area?: PermissionKey } | null>(null);
   const answer = useRef<(name: string | null) => void>(() => {});
   const saved = useRef<string | null>(null);
   const close = useCallback(() => {
@@ -74,13 +75,13 @@ export const PartyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setAsk(null);
   }, []);
   const actions = useMemo<PartyActions>(() => {
-    const add: PartyActions['add'] = (name, kind, area) =>
+    const add: PartyActions['add'] = (name, kind, companyId, area) =>
       new Promise((resolve) => {
         answer.current = resolve;
         saved.current = null;
-        setAsk({ name: name.trim(), kind, area });
+        setAsk({ name: name.trim(), kind, companyId, area });
       });
-    return { add, ensure: async (name, kind, area) => findFolder(live.current.folders, name)?.name ?? (name.trim() ? add(name, kind, area) : null) };
+    return { add, ensure: async (name, kind, companyId, area) => findFolder(live.current.folders, name, companyId)?.name ?? (name.trim() ? add(name, kind, companyId, area) : null) };
   }, []);
   const noun = ask ? PARTY_NOUN[ask.kind] : '';
   return (
@@ -90,7 +91,7 @@ export const PartyProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         {ask && (
           <FolderForm
             key={`${ask.kind}|${ask.name}`}
-            start={{ name: ask.name, tagId: tagFor(state.tags, ask.kind) }}
+            start={{ name: ask.name, tagId: tagFor(state.tags, ask.kind), companyId: ask.companyId }}
             area={ask.area}
             onSaved={(n) => {
               saved.current = n;

@@ -12,6 +12,8 @@ interface Props {
   value: BankChoice;
   onChange: (c: BankChoice) => void;
   accountId: string;
+  /** Company of the entry, when it is not simply the account's. */
+  companyId?: string;
   amount: number;
   /** Which way the bank says the money went. */
   dir: 'in' | 'out';
@@ -24,10 +26,10 @@ interface Props {
 /** Adds the name first when it has no folder yet. Null means the person cancelled. */
 export const useSettleParty = () => {
   const { ensure } = useParties();
-  return async (c: BankChoice): Promise<BankChoice | null> => {
+  return async (c: BankChoice, companyId: string): Promise<BankChoice | null> => {
     const { party, page } = KINDS[c.kind];
     if (!party || !c.party.trim()) return c;
-    const known = await ensure(c.party, party, PAGE_PERMISSION[page]);
+    const known = await ensure(c.party, party, companyId, PAGE_PERMISSION[page]);
     return known ? { ...c, party: known } : null;
   };
 };
@@ -91,15 +93,16 @@ const NONE: Partial<Record<BankKind, string>> = {
 };
 
 /** Who or what the money belongs to: a name, or the loan, account or partner it settles. */
-export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, amount, name, books, className = cell }) => {
+export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, companyId, amount, name, books, className = cell }) => {
   const saved = useFinance().state;
   const state = books || saved;
   const k = KINDS[value.kind];
+  const company = companyId || state.accounts.find((a) => a.id === accountId)?.companyId || '';
   if (k.party) {
-    const open = value.kind === 'income' && value.party.trim() ? state.invoices.filter((i) => i.status !== 'Paid' && same(i.client, value.party)) : [];
+    const open = value.kind === 'income' && value.party.trim() ? state.invoices.filter((i) => i.status !== 'Paid' && (i.companyId === company || i.id === value.invoiceId) && same(i.client, value.party)) : [];
     return (
       <div className="space-y-1.5">
-        <PartyPicker compact kind={k.party} area={PAGE_PERMISSION[k.page]} placeholder={k.party === 'employee' ? 'Select Employee' : 'Select Vendor / Party'} aria-label={`${name} party`} value={value.party} onChange={(party) => onChange({ ...value, party, ...(same(party, value.party) ? {} : { invoiceId: '', extra: value.invoiceId ? '' : value.extra }) })} className={className} />
+        <PartyPicker compact kind={k.party} companyId={company} area={PAGE_PERMISSION[k.page]} placeholder={k.party === 'employee' ? 'Select Employee' : 'Select Vendor / Party'} aria-label={`${name} party`} value={value.party} onChange={(party) => onChange({ ...value, party, ...(same(party, value.party) ? {} : { invoiceId: '', extra: value.invoiceId ? '' : value.extra }) })} className={className} />
         {open.length > 0 && (
           <select aria-label={`${name} invoice`} value={value.invoiceId} onChange={(e) => onChange({ ...value, invoiceId: e.target.value, extra: '' })} className={className}>
             <option value="">No invoice ({open.length} open)</option>
@@ -113,7 +116,7 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, amount
       </div>
     );
   }
-  const list = targetsFor(state, value.kind, accountId);
+  const list = targetsFor(state, value.kind, accountId, value.target);
   const prompt = k.pick === 'partner' ? 'Select Partner' : k.pick === 'loan' ? 'Select Employee Loan' : k.pick === 'facility' ? 'Select Loan' : value.kind === 'transfer-in' || value.kind === 'inter-new-in' ? 'From which account' : 'To which account';
   return (
     <select

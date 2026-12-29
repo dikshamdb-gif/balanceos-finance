@@ -286,23 +286,34 @@ export function usePeriods() {
 }
 
 export const accountTail = (a: { accountNumber?: string; last4?: string }) => a.last4 || a.accountNumber?.slice(-4) || '';
-/** `keep` is the account an entry already has: it stays in the list even when it is no longer offered. */
-export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; companyId: string }) => boolean; keep?: string }> = ({ only = () => true, keep }) => {
+/** `company` limits the list to that company's accounts. `keep` is the account an entry already has: it stays in the list even when it would no longer be offered. */
+export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; companyId: string }) => boolean; keep?: string; company?: string }> = ({ only = () => true, keep, company = 'all' }) => {
   const { state } = useFinance();
+  const own = (a: { id: string; companyId: string }) => company === 'all' || !a.companyId || a.companyId === company || a.id === keep;
+  const list = state.accounts.filter((a) => !a.archived && (isOffered(a) || a.id === keep) && own(a) && only(a));
   return (
     <>
-      <option value="">Choose an account</option>
-      {state.accounts
-        .filter((a) => !a.archived && (isOffered(a) || a.id === keep) && only(a))
-        .map((a) => (
-          <option key={a.id} value={a.id}>
-            {a.displayName}
-            {accountTail(a) && ` (•••• ${accountTail(a)})`}
-          </option>
-        ))}
+      <option value="">{list.length ? 'Choose an account' : 'This company has no account yet'}</option>
+      {list.map((a) => (
+        <option key={a.id} value={a.id}>
+          {a.displayName}
+          {accountTail(a) && ` (•••• ${accountTail(a)})`}
+        </option>
+      ))}
     </>
   );
 };
+
+/** Closes an open record when the sidebar switches to a company it does not belong to. */
+export function useCompanySwitch(companyIds: Array<string | undefined> | undefined, close: () => void) {
+  const co = useFinance().state.selectedCompanyId;
+  const last = useRef(co);
+  useEffect(() => {
+    if (last.current === co) return;
+    last.current = co;
+    if (co !== 'all' && companyIds && !companyIds.includes(co)) close();
+  });
+}
 
 /* ---------- Page furniture ---------- */
 export const card = 'rounded-[12px] border border-[#e2e8f0] bg-white';

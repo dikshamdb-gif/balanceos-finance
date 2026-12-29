@@ -12,7 +12,7 @@ import { ExtraCell, KindOptions, KindSelect, TargetCell, useSettleParty, useSugg
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForStatus, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useCompanySwitch, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 
@@ -134,7 +134,9 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
     // The loan's code was put in front of the note; it means nothing once the entry is something else.
     set({ account: card ? '' : own, remarks: t.remarks.replace(/^(BL|LN)-\d+ — /, '') });
   };
-  const cat = { value: c, onChange: setC, accountId: f.account, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
+  // Moving an entry to another company's account moves it to that company, but only when its type changes too.
+  const company = f.account === t.accountId && !t.toAccountId ? t.companyId : state.accounts.find((a) => a.id === f.account)?.companyId || t.companyId;
+  const cat = { value: c, onChange: setC, accountId: f.account, companyId: company, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
   const k = KINDS[c.kind];
   const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
   return (
@@ -145,11 +147,11 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         const gst = Number(f.gst) || 0;
         const fields = { date: f.date, remarks: f.remarks, accountId: f.account, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id };
         if (changed) {
-          const choice = await settle(c);
+          const choice = await settle(c, company);
           if (choice && reclassifyTransaction(t.id, { ...fields, party: choice.party }, choice)) onDone();
           return;
         }
-        const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor') : f.party;
+        const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor', t.companyId) : f.party;
         if (!party) return;
         if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined })) onDone();
       }}
@@ -170,7 +172,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           </div>
         ) : (
           <Field label="Vendor / Party">
-            <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
+            <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} companyId={t.companyId} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
           </Field>
         )}
         <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
@@ -178,7 +180,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         </Field>
         <Field label={two ? 'From Account' : 'Account'}>
           <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions keep={t.accountId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
+            <AccountOptions keep={t.accountId} company={two ? 'all' : t.companyId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
           </select>
         </Field>
         {two && (
@@ -410,9 +412,9 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
     const guess = suggest(t.remarks, dir, t.accountId);
     return t.draftKind && t.draftKind in KINDS && t.draftKind !== guess.kind ? startChoice(t.draftKind as BankKind) : { ...guess, party: t.party || guess.party };
   });
-  const cat = { value: c, onChange: setC, accountId: t.accountId, amount: t.amount, dir, name: t.txnCode } as const;
+  const cat = { value: c, onChange: setC, accountId: t.accountId, companyId: t.companyId, amount: t.amount, dir, name: t.txnCode } as const;
   const finish = async () => {
-    const choice = await settle(c);
+    const choice = await settle(c, t.companyId);
     if (choice) categorizeTransaction(t.id, choice);
   };
   return (
@@ -539,6 +541,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
   );
 
   const txn = state.transactions.find((t) => t.id === selectedTxnId);
+  useCompanySwitch(txn && [txn.companyId, state.accounts.find((a) => a.id === txn.toAccountId)?.companyId], () => setSelectedTxnId(null));
   if (mode) return <NewEntry mode={mode} onMode={setMode} onDone={() => setMode(null)} onCancel={() => setMode(null)} />;
   if (importing) return <ImportWizard onDone={() => setImporting(false)} />;
   if (txn)

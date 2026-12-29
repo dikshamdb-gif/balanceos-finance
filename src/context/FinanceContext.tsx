@@ -29,7 +29,7 @@ import type {
   UserItem,
   WithdrawalPolicy,
 } from '../types/finance';
-import { linkFolders, same, tagFor, type PartyKind } from '../lib/parties';
+import { findFolder, folderInUse, linkFolders, same, tagFor, type PartyKind } from '../lib/parties';
 import { formatINR, formatMoney, setNumberGrouping, todayISO, uid } from '../utils/format';
 
 const LOCAL_KEY = 'balanceos_workspace_v4';
@@ -338,14 +338,13 @@ const codeFor = (s: AppState, date: string, offset = 0) => {
   return offset ? `${prefix}${String(Number(next.slice(prefix.length)) + offset).padStart(4, '0')}` : next;
 };
 
-/** A vendor or client IS a folder. Finds the party's folder, or opens one with the same name. */
+/** A vendor or client IS a folder. Finds the party's folder in this company, or opens one with the same name. */
 function withFolder(s: AppState, party: string, companyId: string, kind: PartyKind = 'party'): [AppState, string | undefined] {
   const p = party.trim();
-  const low = p.toLowerCase();
   if (!p) return [s, undefined];
-  const known = s.folders.find((f) => f.name.toLowerCase() === low)?.id;
+  const known = findFolder(s.folders, p, companyId)?.id;
   if (known) return [s, known];
-  const used = s.transactions.find((t) => t.folderId && t.party.toLowerCase() === low && s.folders.some((f) => f.id === t.folderId))?.folderId;
+  const used = s.transactions.find((t) => t.folderId && same(t.party, p) && s.folders.some((f) => f.id === t.folderId && f.companyId === companyId))?.folderId;
   if (used) return [s, used];
   const folder: FolderItem = { id: uid('fol'), name: p, tagId: tagFor(s.tags, kind), description: '', companyId, seq: seqNow() + s.folders.length };
   return [{ ...s, folders: [...s.folders, folder] }, folder.id];
@@ -427,8 +426,8 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   const nameOf = (id?: string) => s.companies.find((x) => x.id === id)?.name || '';
 
   if (c.kind === 'income' || c.kind === 'expense') {
-    const [base, folderId] = withFolder(s, party, l.companyId, c.kind === 'income' ? 'client' : 'vendor');
     const inv = c.kind === 'income' ? s.invoices.find((i) => i.id === c.invoiceId) : undefined;
+    const [base, folderId] = withFolder(s, party, inv?.companyId || l.companyId, c.kind === 'income' ? 'client' : 'vendor');
     if (!inv && extra > 100) return 'GST can not be above 100%';
     const usd = inv?.currency === 'USD';
     const tds = inv && !usd ? cleanAmount(extra) : 0;
@@ -865,7 +864,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   /* ---------- Transactions ---------- */
   const addExpenses: FinanceContextValue['addExpenses'] = (companyId, accountId, rows) =>
     change('transactions', (s) => {
-      if (!s.accounts.some((a) => a.id === accountId)) return 'Choose the account this was paid from';
+      const from = s.accounts.find((a) => a.id === accountId);
+      if (!from) return 'Choose the account this was paid from';
+      if (from.companyId && from.companyId !== companyId) return `${from.displayName} belongs to another company. Choose an account of this company.`;
       const used = rows.filter((r) => r.amount || r.party.trim());
       if (!used.length) return 'Enter a vendor and an amount';
       for (const [i, r] of used.entries()) {
@@ -1200,9 +1201,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!old) return 'That invoice no longer exists';
       const bad = checkInvoice(s, inv, id);
       if (bad) return bad;
+      if (inv.companyId !== old.companyId && s.transactions.some((t) => t.invoiceId === id)) return 'Company can not change after a payment is recorded';
       if (old.paidAmount > 0 && inv.currency !== old.currency) return 'Currency can not change after a payment is recorded';
       if (inv.totalAmount < old.paidAmount - 0.005) return `Total can not be below the ${formatMoney(old.paidAmount, old.currency)} already received`;
-      return audit({ ...s, invoices: s.invoices.map((i) => (i.id === id ? { ...i, ...inv, invoiceNo: inv.invoiceNo.trim(), client: inv.client.trim() } : i)) }, 'Invoices', 'Invoice edited', `${inv.invoiceNo.trim()}, ${formatMoney(inv.totalAmount, inv.currency)}.`);
+      return audit({ ...withFolder(s, inv.client, inv.companyId, 'client')[0], invoices: s.invoices.map((i) => (i.id === id ? { ...i, ...inv, invoiceNo: inv.invoiceNo.trim(), client: inv.client.trim() } : i)) }, 'Invoices', 'Invoice edited', `${inv.invoiceNo.trim()}, ${formatMoney(inv.totalAmount, inv.currency)}.`);
     }, 'Invoice saved');
 
   const deleteInvoice = (id: string) =>
@@ -1469,32 +1471,35 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, 'Partner removed', 'info');
 
   /* ---------- Folders & tags ---------- */
-  const folderClash = (s: AppState, name: string, id?: string) => s.folders.some((f) => f.id !== id && f.name.toLowerCase() === name.trim().toLowerCase());
+  const folderClash = (s: AppState, name: string, companyId: string, id?: string) => s.folders.some((f) => f.id !== id && f.companyId === companyId && same(f.name, name));
   const addFolder: FinanceContextValue['addFolder'] = (f, area = 'transactions') =>
     change(area, (s) => {
       if (!f.name.trim()) return 'Enter a folder name';
-      if (folderClash(s, f.name)) return `"${f.name.trim()}" already exists`;
+      if (folderClash(s, f.name, f.companyId)) return `"${f.name.trim()}" already exists in this company`;
       return audit({ ...s, folders: [...s.folders, { ...f, name: f.name.trim(), id: uid('fol'), seq: seqNow() }] }, 'Folders', 'Folder added', f.name.trim());
     }, 'Folder created');
   const updateFolder: FinanceContextValue['updateFolder'] = (id, patch) =>
     change('transactions', (s) => {
       if (patch.name !== undefined && !patch.name.trim()) return 'Enter a folder name';
-      if (patch.name && folderClash(s, patch.name, id)) return `"${patch.name.trim()}" already exists`;
       const old = s.folders.find((f) => f.id === id);
+      if (!old) return 'That folder no longer exists';
+      const companyId = patch.companyId || old.companyId;
+      if (companyId !== old.companyId && folderInUse(s, old)) return 'This folder has entries, so its company can not change';
+      if (folderClash(s, patch.name || old.name, companyId, id)) return `"${(patch.name || old.name).trim()}" already exists in this company`;
       const next = { ...s, folders: s.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) };
       const name = patch.name?.trim();
       // The name is what links a folder to its invoices and loans, so a rename reaches them too.
       const moved =
-        old && name && name !== old.name
+        name && name !== old.name
           ? {
               ...next,
               transactions: s.transactions.map((t) => (t.folderId === id && same(t.party, old.name) ? { ...t, party: name } : t)),
-              invoices: s.invoices.map((i) => (same(i.client, old.name) ? { ...i, client: name } : i)),
-              employeeLoans: s.employeeLoans.map((l) => (same(l.employeeName, old.name) ? { ...l, employeeName: name } : l)),
-              facilities: s.facilities.map((x) => (x.nature !== 'Inter-Company' && same(x.partyName, old.name) ? { ...x, partyName: name } : x)),
+              invoices: s.invoices.map((i) => (i.companyId === old.companyId && same(i.client, old.name) ? { ...i, client: name } : i)),
+              employeeLoans: s.employeeLoans.map((l) => (l.companyId === old.companyId && same(l.employeeName, old.name) ? { ...l, employeeName: name } : l)),
+              facilities: s.facilities.map((x) => (x.nature !== 'Inter-Company' && x.companyId === old.companyId && same(x.partyName, old.name) ? { ...x, partyName: name } : x)),
             }
           : next;
-      return audit(moved, 'Folders', 'Folder updated', name || old?.name || '');
+      return audit(moved, 'Folders', 'Folder updated', name || old.name);
     }, 'Folder saved');
   const deleteFolder = (id: string) =>
     change('transactions', (s) =>

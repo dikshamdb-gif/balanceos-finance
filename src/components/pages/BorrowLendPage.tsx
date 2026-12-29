@@ -5,7 +5,7 @@ import type { BorrowLendFacility, BorrowLendNature, StartAt } from '../../types/
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { FacilityEventForm, FacilityForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, Strip, Table, Tile, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, Strip, Table, Tile, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
@@ -40,6 +40,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const rows = mine.filter((f) => (nature === 'all' || f.nature === nature) && (status === 'all' || f.status === status) && (!q || `${f.code} ${f.partyName} ${f.purpose}`.toLowerCase().includes(q)));
   const sum = (n: BorrowLendNature) => formatINR(mine.filter((f) => f.nature === n).reduce((s, f) => s + left(f), 0));
   const f = state.facilities.find((x) => x.id === openId);
+  useCompanySwitch(f && [f.companyId, f.toCompanyId], () => (setOpenId(null), setEditing(false)));
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
   const remove = async (x: BorrowLendFacility) => {
     if (await confirm({ title: `Delete ${x.code}?`, text: `This also deletes its ${x.events.length} entries and puts the account balances back. It can not be undone.`, confirmLabel: 'Delete', danger: true })) if (deleteFacility(x.id)) setOpenId(null);

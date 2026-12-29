@@ -106,16 +106,3 @@ export function editLoan(s: AppState, id: string, p: LoanPatch, folderId?: strin
     }),
   };
 }
-
-/** The companies a folder is used in: where it was made, and wherever its name has entries, invoices or loans. */
-export function folderCompanies(s: Pick<AppState, 'folders' | 'transactions' | 'invoices' | 'facilities' | 'employeeLoans'>): Map<string, Set<string>> {
-  const out = new Map(s.folders.map((f) => [f.id, new Set([f.companyId])]));
-  const byName = new Map(s.folders.map((f) => [f.name.trim().toLowerCase(), f.id]));
-  const add = (id: string | undefined, companyId: string) => id && out.get(id)?.add(companyId);
-  const named = (name: string, companyId: string) => add(byName.get(name.trim().toLowerCase()), companyId);
-  for (const t of s.transactions) add(t.folderId, t.companyId);
-  for (const i of s.invoices) named(i.client, i.companyId);
-  for (const l of s.employeeLoans) named(l.employeeName, l.companyId);
-  for (const f of s.facilities) named(f.partyName, f.companyId);
-  return out;
-}

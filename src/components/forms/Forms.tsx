@@ -46,10 +46,9 @@ export const useAccountFor = () => {
   };
 };
 export const useStartAccount = () => {
-  const { state } = useFinance();
   const company = useStartCompany();
   const accountFor = useAccountFor();
-  return accountFor(company) || state.accounts.find((a) => !a.archived && notCard(a))?.id || '';
+  return accountFor(company);
 };
 
 type Move = { accountId: string; change: number };
@@ -207,6 +206,8 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const inter = nature === 'Inter-Company';
+  // The account decides which company's books this belongs to.
+  const home = state.accounts.find((a) => a.id === f.account)?.companyId || f.company;
   const months = Math.max(1, Math.round(num(f.tenure)));
   const name = (id: string) => state.companies.find((c) => c.id === id)?.name || '';
   const maturity = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.maturityDate : addMonths(f.date, months);
@@ -248,7 +249,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
       className={shell(true)}
       onSubmit={async (e) => {
         e.preventDefault();
-        const party = inter ? '' : await ensure(f.party, 'party', 'borrowLend');
+        const party = inter ? '' : await ensure(f.party, 'party', home, 'borrowLend');
         if (party === null) return;
         if (old) {
           const saved = updateFacility(old.id, {
@@ -271,8 +272,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
         }
         const ok = createFacility({
           nature,
-          // The account decides which company's books this belongs to.
-          companyId: inter ? f.company : state.accounts.find((a) => a.id === f.account)?.companyId || f.company,
+          companyId: inter ? f.company : home,
           toCompanyId: inter ? f.toCompany : undefined,
           partyName: inter ? `${name(f.company)} → ${name(f.toCompany)}` : party,
           contactPhone: f.phone.trim() || undefined,
@@ -339,11 +339,11 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
           <Section title={nature === 'Borrowing' ? '1. Lender & Security Details' : '1. Borrower & Contact Details'}>
             <div className={`grid gap-4 ${nature === 'Borrowing' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
               <Field label={nature === 'Borrowing' ? 'Lender / Bank / Director Name *' : 'Borrower / Party Name *'}>
-                <PartyPicker kind="party" area="borrowLend" required placeholder="Select or add a name" value={f.party} onChange={(party) => set({ party })} />
+                <PartyPicker kind="party" companyId={home} area="borrowLend" required placeholder="Select or add a name" value={f.party} onChange={(party) => set({ party })} />
               </Field>
               <Field label={nature === 'Borrowing' ? 'Disbursed Into Bank Account *' : 'Paid From Bank Account *'}>
                 <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-                  <AccountOptions only={notCard} />
+                  <AccountOptions only={notCard} company={state.selectedCompanyId} keep={old?.accountId} />
                 </select>
               </Field>
               {nature === 'Lending' && (
@@ -429,7 +429,7 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
           {inter ? (
             <Field label="Receiving Entity Bank Account *">
               <select required value={f.toAccount} onChange={(e) => set({ toAccount: e.target.value })}>
-                <AccountOptions only={notCard} />
+                <AccountOptions only={notCard} company={x?.companyId} />
               </select>
             </Field>
           ) : (
@@ -449,7 +449,7 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
           </div>
           <Field label={inter ? 'Sending Entity Bank Account *' : kind === 'Lending' ? 'Received Into Bank Account *' : 'Paid From Bank Account *'}>
             <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-              <AccountOptions only={notCard} />
+              <AccountOptions only={notCard} company={inter ? x?.toCompanyId : x?.companyId} />
             </select>
           </Field>
           <Field label="Transaction Date *">
@@ -483,6 +483,8 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
       : { name: '', amount: '', left: '', rate: '', tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', account, date: todayISO(), purpose: '' }
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  // The account decides which company's books this belongs to.
+  const home = state.accounts.find((a) => a.id === f.account)?.companyId || old?.companyId || company;
   const months = Math.max(1, Math.round(num(f.tenure)));
   const autoEmi = Math.ceil(num(f.amount) / months);
   const closes = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.expectedClosureDate : addMonths(f.date, months);
@@ -492,7 +494,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
       className={shell(true)}
       onSubmit={async (e) => {
         e.preventDefault();
-        const employeeName = await ensure(f.name, 'employee', 'employeeLoans');
+        const employeeName = await ensure(f.name, 'employee', home, 'employeeLoans');
         if (!employeeName) return;
         if (old) {
           const saved = updateEmployeeLoan(old.id, {
@@ -512,7 +514,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           return;
         }
         const ok = createEmployeeLoan({
-          companyId: state.accounts.find((a) => a.id === f.account)?.companyId || company,
+          companyId: home,
           employeeName,
           department: '',
           principalAmount: num(f.amount),
@@ -535,7 +537,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
         {swap}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Select Employee *">
-            <PartyPicker kind="employee" area="employeeLoans" required placeholder="Select or add an employee" value={f.name} onChange={(name) => set({ name })} />
+            <PartyPicker kind="employee" companyId={home} area="employeeLoans" required placeholder="Select or add an employee" value={f.name} onChange={(name) => set({ name })} />
           </Field>
           <Field label={existing ? 'Original Disbursement Date *' : 'Disbursement Date *'}>
             <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
@@ -564,7 +566,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           </Field>
           <Field label={existing ? 'Paid From Bank Account' : 'Disbursement Bank Account *'}>
             <select required={!existing} value={f.account} onChange={(e) => set({ account: e.target.value })}>
-              <AccountOptions only={notCard} />
+              <AccountOptions only={notCard} company={state.selectedCompanyId} keep={old?.disbursementAccountId} />
             </select>
           </Field>
           <Field label="Recovery Mode">
@@ -599,7 +601,7 @@ export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: Re
   const deposit = (
     <Field label="Deposit To Account">
       <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-        <AccountOptions only={notCard} />
+        <AccountOptions only={notCard} company={state.employeeLoans.find((l) => l.id === f.id)?.companyId || company} />
       </select>
     </Field>
   );
@@ -689,13 +691,13 @@ export const WithdrawForm: React.FC<FormProps & { partnerId?: string }> = ({ onD
   const top = (
     <>
       <Field label="Company">
-        <select value={f.company} onChange={(e) => set({ company: e.target.value, account: accountFor(e.target.value) || f.account })}>
+        <select value={f.company} onChange={(e) => set({ company: e.target.value, account: accountFor(e.target.value) })}>
           <CompanyOptions />
         </select>
       </Field>
       <Field label="Paid From Bank Account *">
         <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-          <AccountOptions only={notCard} />
+          <AccountOptions only={notCard} company={f.company} />
         </select>
       </Field>
       <Field label="Date">

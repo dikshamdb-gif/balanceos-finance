@@ -113,7 +113,7 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
         if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
         const names: string[] = [];
         for (const r of used) {
-          const party = await ensure(r.party, 'vendor');
+          const party = await ensure(r.party, 'vendor', d.company);
           if (!party) return;
           names.push(party);
           edit(r.key, { party });
@@ -132,13 +132,13 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
         {tabs}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Company">
-            <select value={d.company} onChange={(e) => setD((o) => ({ ...o, company: e.target.value, account: accountFor(e.target.value) || o.account }))}>
+            <select value={d.company} onChange={(e) => setD((o) => ({ ...o, company: e.target.value, account: accountFor(e.target.value) }))}>
               <CompanyOptions />
             </select>
           </Field>
           <Field label="Paid From Account">
             <select required value={d.account} onChange={(e) => setD((o) => ({ ...o, account: e.target.value }))}>
-              <AccountOptions />
+              <AccountOptions company={d.company} />
             </select>
           </Field>
         </div>
@@ -185,7 +185,7 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
                           <input type="date" aria-label={`Row ${n} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
                         </td>
                         <td>
-                          <PartyPicker compact kind="vendor" data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} className={cell} />
+                          <PartyPicker compact kind="vendor" companyId={d.company} data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} className={cell} />
                         </td>
                         <td>
                           <input type="number" min="0" step="0.01" placeholder="Enter..." aria-label={`Row ${n} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={`${cell} no-spin text-right`} />
@@ -264,13 +264,13 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const due = inv ? round2(inv.totalAmount - inv.paidAmount) : 0;
   const cash = round2(num(f.amount) * (usd ? num(f.rate) : 1));
   const client = f.client.trim();
-  const open = state.invoices.filter((i) => i.status !== 'Paid' && (state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId) && (!client || same(i.client, client)));
+  const open = state.invoices.filter((i) => i.status !== 'Paid' && i.companyId === f.company && (!client || same(i.client, client)));
   return (
     <form
       className="flex flex-1 flex-col gap-6"
       onSubmit={async (e) => {
         e.preventDefault();
-        const client = await ensure(f.client, 'client');
+        const client = await ensure(f.client, 'client', inv?.companyId || f.company);
         if (!client) return;
         const ok = addIncome({ companyId: f.company, accountId: f.account, date: f.date, client, invoiceId: inv?.id, currency: f.currency, receivedAmount: num(f.amount), exchangeRate: num(f.rate), tdsWithheld: num(f.tds), gstRate: num(f.gst), utr: f.utr, remarks: f.remarks, attachmentName: f.file?.name, attachmentId: f.file?.id });
         if (!ok) return;
@@ -282,13 +282,13 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
         {tabs}
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Company">
-            <select disabled={Boolean(inv)} value={f.company} onChange={(e) => set({ company: e.target.value, account: accountFor(e.target.value) || f.account })}>
+            <select disabled={Boolean(inv)} value={f.company} onChange={(e) => set({ company: e.target.value, account: accountFor(e.target.value) })}>
               <CompanyOptions />
             </select>
           </Field>
           <Field label="Deposit To Account">
             <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-              <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
+              <AccountOptions company={f.company} only={(a) => a.type !== 'Corporate Card'} />
             </select>
           </Field>
           <Field label="Date">
@@ -309,6 +309,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
           <Field label="Client / Payer">
             <PartyPicker
               kind="client"
+              companyId={f.company}
               required
               placeholder="Select or add a client"
               value={f.client}
@@ -323,7 +324,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
                 const i = state.invoices.find((x) => x.id === e.target.value);
                 if (!i) return set({ invoice: '' });
                 const tds = i.currency === 'INR' && !i.paidAmount ? i.tdsAmount : 0;
-                set({ invoice: i.id, client: i.client, currency: i.currency, company: i.companyId, account: accountFor(i.companyId) || f.account, tds: tds ? String(tds) : '', amount: String(round2(i.totalAmount - i.paidAmount - tds)) });
+                set({ invoice: i.id, client: i.client, currency: i.currency, company: i.companyId, account: accountFor(i.companyId), tds: tds ? String(tds) : '', amount: String(round2(i.totalAmount - i.paidAmount - tds)) });
               }}
             >
               <option value="">Direct income (no invoice)</option>

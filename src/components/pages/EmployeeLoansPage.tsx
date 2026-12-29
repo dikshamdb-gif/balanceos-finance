@@ -5,7 +5,7 @@ import type { EmployeeLoan, StartAt } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
-import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
@@ -30,6 +30,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
   const given = mine.reduce((n, l) => n + l.principalAmount, 0);
   const got = mine.reduce((n, l) => n + l.recoveredAmount, 0);
   const l = state.employeeLoans.find((x) => x.id === openId);
+  useCompanySwitch(l && [l.companyId], () => (setOpenId(null), setEditing(false)));
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName;
   const remove = async (x: EmployeeLoan) => {
     if (await confirm({ title: `Delete ${x.code}?`, text: `${x.employeeName}'s loan and all its entries go, and account balances are put back. It can not be undone.`, confirmLabel: 'Delete loan', danger: true })) if (deleteEmployeeLoan(x.id)) setOpenId(null);

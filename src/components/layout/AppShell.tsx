@@ -84,20 +84,24 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
+    const co = state.selectedCompanyId;
+    const own = (...ids: Array<string | undefined>) => co === 'all' || ids.includes(co);
+    const companyOf = (id: string) => (co === 'all' && state.companies.length > 1 && state.companies.find((c) => c.id === id)?.name) || '';
+    const accountCompany = (id?: string) => state.accounts.find((a) => a.id === id)?.companyId;
     const has = (...x: Array<string | undefined>) => x.some((v) => v?.toLowerCase().includes(q));
     const out: Array<{ kind: string; title: string; sub: string; page: PageId; txnId?: string }> = [
       ...state.transactions
-        .filter((t) => has(t.party, t.remarks, t.txnCode, t.utr))
+        .filter((t) => own(t.companyId, accountCompany(t.toAccountId)) && has(t.party, t.remarks, t.txnCode, t.utr))
         .slice(0, 5)
         .map((t) => ({ kind: t.type, title: t.party || t.remarks, sub: `${t.txnCode} • ${formatINR(t.amount)}`, page: 'transactions' as const, txnId: t.id })),
-      ...state.invoices.filter((i) => has(i.invoiceNo, i.client)).map((i) => ({ kind: 'Invoice', title: `${i.invoiceNo} — ${i.client}`, sub: i.status === 'Paid' ? 'Paid' : `${i.status} • ${formatMoney(invoiceDue(i), i.currency)} due`, page: 'invoices' as const })),
-      ...state.accounts.filter((a) => isOffered(a) && has(a.displayName, a.bankName)).map((a) => ({ kind: a.type, title: a.displayName, sub: formatINR(a.balance), page: 'banking' as const })),
-      ...state.folders.filter((f) => has(f.name, f.description)).map((f) => ({ kind: 'Folder', title: f.name, sub: f.description, page: 'folders' as const })),
-      ...state.facilities.filter((f) => has(f.partyName, f.code)).map((f) => ({ kind: f.nature, title: f.partyName, sub: `${f.code} • ${formatINR(f.principalAmount - f.settledAmount)} left`, page: 'borrow-lend' as const })),
-      ...state.employeeLoans.filter((l) => has(l.employeeName, l.code)).map((l) => ({ kind: 'Loan', title: l.employeeName, sub: `${l.code} • ${formatINR(l.principalAmount - l.recoveredAmount)} left`, page: 'employee-loans' as const })),
+      ...state.invoices.filter((i) => own(i.companyId) && has(i.invoiceNo, i.client)).map((i) => ({ kind: 'Invoice', title: `${i.invoiceNo} — ${i.client}`, sub: i.status === 'Paid' ? 'Paid' : `${i.status} • ${formatMoney(invoiceDue(i), i.currency)} due`, page: 'invoices' as const })),
+      ...state.accounts.filter((a) => isOffered(a) && own(a.companyId) && has(a.displayName, a.bankName)).map((a) => ({ kind: a.type, title: a.displayName, sub: formatINR(a.balance), page: 'banking' as const })),
+      ...state.folders.filter((f) => own(f.companyId) && has(f.name, f.description)).map((f) => ({ kind: 'Folder', title: f.name, sub: [companyOf(f.companyId), f.description].filter(Boolean).join(' • '), page: 'folders' as const })),
+      ...state.facilities.filter((f) => own(f.companyId, f.toCompanyId) && has(f.partyName, f.code)).map((f) => ({ kind: f.nature, title: f.partyName, sub: `${f.code} • ${formatINR(f.principalAmount - f.settledAmount)} left`, page: 'borrow-lend' as const })),
+      ...state.employeeLoans.filter((l) => own(l.companyId) && has(l.employeeName, l.code)).map((l) => ({ kind: 'Loan', title: l.employeeName, sub: `${l.code} • ${formatINR(l.principalAmount - l.recoveredAmount)} left`, page: 'employee-loans' as const })),
     ];
     return out.filter((x) => can(PAGE_PERMISSION[x.page])).slice(0, 10);
-  }, [query, state.transactions, state.invoices, state.accounts, state.folders, state.facilities, state.employeeLoans, can]);
+  }, [query, state.transactions, state.invoices, state.accounts, state.folders, state.facilities, state.employeeLoans, state.companies, state.selectedCompanyId, can]);
 
   /** Clicking the open page's own menu item brings back its list. */
   const [visit, setVisit] = useState(0);

@@ -10,7 +10,7 @@ import { formatDisplayDate, formatINR, formatMoney, todayISO, uid } from '../../
 import { useStartAccount, useStartCompany } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment, useCompanySwitch } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 
@@ -146,6 +146,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
   const [links, setLinks] = useState<InvoicePaymentLink[]>(invoice?.paymentLinks || []);
   const [linking, setLinking] = useState(false);
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const paid = Boolean(invoice && state.transactions.some((t) => t.invoiceId === invoice.id));
   const inr = f.currency === 'INR';
   const subtotal = round2(items.reduce((n, l) => n + (Number(l.amount) || 0), 0));
   const gstRate = inr ? Number(f.gst) : 0;
@@ -170,7 +171,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       onSubmit={async (e) => {
         e.preventDefault();
         if (f.gstin && !GSTIN_RE.test(f.gstin)) return pushToast("The client's GSTIN looks wrong. It has 15 characters.", 'error');
-        const client = await ensure(f.client, 'client', 'invoices');
+        const client = await ensure(f.client, 'client', f.company, 'invoices');
         if (!client) return;
         const draft: InvoiceDraft = {
           invoiceNo: f.no,
@@ -210,12 +211,13 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
         <Field label="Client">
           <PartyPicker
             kind="client"
+            companyId={f.company}
             area="invoices"
             required
             placeholder="Select or add a client"
             value={f.client}
             onChange={(client) => {
-              const old = state.invoices.find((i) => same(i.client, client));
+              const old = state.invoices.find((i) => i.companyId === f.company && same(i.client, client));
               set({ client, ...(old ? { gstin: old.clientGstin || f.gstin, address: old.clientAddress || f.address } : {}) });
             }}
           />
@@ -232,8 +234,8 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
         <Field label="Client address (optional)">
           <input value={f.address} onChange={(e) => set({ address: e.target.value })} />
         </Field>
-        <Field label="Your company">
-          <select value={f.company} onChange={(e) => set({ company: e.target.value })}>
+        <Field label="Your company" hint={paid ? 'It has payments, so its company can not change.' : undefined}>
+          <select disabled={paid} value={f.company} onChange={(e) => set({ company: e.target.value })}>
             {state.companies.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -362,7 +364,7 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
   // The first payment normally carries the whole TDS.
   const seed = (i?: Invoice) => {
     const tds = i && i.currency === 'INR' && !i.paidAmount ? i.tdsAmount : 0;
-    return { id: i?.id || '', tds: tds ? String(tds) : '', amount: i ? String(round2(invoiceDue(i) - tds)) : '', account: state.accounts.find((a) => !a.archived && a.type === 'Bank' && a.companyId === i?.companyId)?.id || start };
+    return { id: i?.id || '', tds: tds ? String(tds) : '', amount: i ? String(round2(invoiceDue(i) - tds)) : '', account: state.accounts.find((a) => !a.archived && a.type === 'Bank' && a.companyId === i?.companyId)?.id || (i ? '' : start) };
   };
   const [f, setF] = useState({ ...seed(invoice), rate: String(state.organization.usdInrRate), date: todayISO(), utr: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
@@ -421,7 +423,7 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       {inv && !usd && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={tds} onFix={(n) => set({ amount: String(n) })} />}
       <Field label="Receiving Account">
         <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-          <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
+          <AccountOptions company={inv?.companyId} only={(a) => a.type !== 'Corporate Card'} />
         </select>
       </Field>
       <div className="grid grid-cols-2 gap-4">
@@ -527,6 +529,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
   const payments = inv ? state.transactions.filter((t) => t.invoiceId === inv.id) : [];
   const tdsOf = (id: string) => state.transactions.reduce((n, t) => (t.invoiceId === id ? n + (t.tdsAmount || 0) : n), 0);
   const close = () => setView(null);
+  useCompanySwitch(inv && [inv.companyId], close);
   const back = () => setView(inv ? { kind: 'detail', id: inv.id } : null);
   const paged = usePaged(rows, 10, [search, status, period, state.selectedCompanyId].join('|'));
   const remove = async (i: Invoice) => {

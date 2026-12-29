@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE as S } from '../src/data/seedData';
 import { derive } from '../src/lib/ledger';
-import { editFacility, editLoan, folderCompanies, movedEnd } from '../src/lib/loanEdits';
+import { editFacility, editLoan, movedEnd } from '../src/lib/loanEdits';
 import type { AppState } from '../src/types/finance';
 
 const ok = (r: AppState | string): AppState => {
@@ -68,11 +68,4 @@ describe('editing an employee loan', () => {
 it('moves the end date only when the start moves', () => {
   expect(movedEnd('2026-01-01', '2026-09-09', '2026-01-01', 12)).toBe('2026-09-09');
   expect(movedEnd('2026-01-01', '2026-09-09', '2026-02-01', 12)).toBe('2027-02-01');
-});
-
-it('shows a folder in every company that uses the name', () => {
-  const vikram = S.folders.find((f) => f.name === 'Vikram Kulkarni')!;
-  expect([...folderCompanies(S).get(vikram.id)!]).toEqual(['comp-3']);
-  const t = { ...S.transactions[0], id: 'n', companyId: 'comp-1', folderId: vikram.id };
-  expect(folderCompanies({ ...S, transactions: [t, ...S.transactions] }).get(vikram.id)!.has('comp-1')).toBe(true);
 });

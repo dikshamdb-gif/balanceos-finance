@@ -110,7 +110,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         if (!chosen.length) return pushToast('Tick at least one row', 'error');
         const ready: Array<StatementRow & { choice: BankChoice }> = [];
         for (const { line, date, narration, type, amount, utr, choice: c } of chosen) {
-          const choice = await settle(c);
+          const choice = await settle(c, state.accounts.find((a) => a.id === account)?.companyId || '');
           if (!choice) return;
           ready.push({ line, date, narration, type, amount, utr, choice });
           edit(line, { choice });
@@ -133,7 +133,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           <div className="mx-auto max-w-[720px] space-y-4">
             <Field label="Bank Account">
               <select required value={account} onChange={(e) => setAccount(e.target.value)}>
-                <AccountOptions />
+                <AccountOptions company={state.selectedCompanyId} />
               </select>
             </Field>
             <div
