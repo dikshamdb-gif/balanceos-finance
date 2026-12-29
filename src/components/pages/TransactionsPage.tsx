@@ -35,10 +35,16 @@ const sign = (t: Transaction) => {
   if (t.type === 'Income' || (t.type === 'Employee Loan' && t.loanAction !== 'disburse') || (t.type === 'Borrow' && t.facilityAction === 'create') || (t.type === 'Lend' && t.facilityAction === 'event')) return 1;
   return -1;
 };
-export const Amount: React.FC<{ t: Transaction; calm?: boolean }> = ({ t, calm }) => {
-  const s = sign(t);
+/** Green with + for money in, red with - for money out, blue for a move that leaves the chosen company's total as it was. */
+export const Amount: React.FC<{ t: Transaction }> = ({ t }) => {
+  const { state } = useFinance();
+  const viewed = state.selectedCompanyId;
+  const owner = (id?: string) => state.accounts.find((a) => a.id === id)?.companyId;
+  // Seen from one company, money sent to another company is money out.
+  const crosses = !sign(t) && viewed !== 'all' && t.toAccountId && owner(t.accountId) !== owner(t.toAccountId);
+  const s = !crosses ? sign(t) : owner(t.accountId) === viewed ? -1 : owner(t.toAccountId) === viewed ? 1 : 0;
   return (
-    <span className={`whitespace-nowrap font-medium ${s > 0 ? 'text-[#15803d]' : s < 0 && !calm ? 'text-[#b91c1c]' : calm ? 'text-[#0f172a]' : 'text-[#004cb6]'}`}>
+    <span className={`whitespace-nowrap font-medium ${s > 0 ? 'text-[#15803d]' : s < 0 ? 'text-[#b91c1c]' : 'text-[#004cb6]'}`}>
       {s > 0 ? '+ ' : s < 0 ? '- ' : ''}
       {formatINR(t.amount)}
     </span>

@@ -690,7 +690,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                     <td className="font-medium">{t.remarks}</td>
                     <td className="whitespace-nowrap text-[#475569]">{state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
                     <td className="!pr-0 text-right">
-                      <Amount t={t} calm />
+                      <Amount t={t} />
                     </td>
                   </tr>
                 ))}
