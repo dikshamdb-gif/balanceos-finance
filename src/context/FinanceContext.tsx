@@ -5,7 +5,8 @@ import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
-import { detach, facilityLeft, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
+import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
+import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
 import type {
@@ -189,7 +190,7 @@ interface FinanceContextValue {
   deleteBankAccount: (id: string) => boolean;
 
   createFacility: (input: FacilityDraft) => boolean;
-  recordFacilityEvent: (input: { facilityId: string; amount: number; interestComponent: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string }) => boolean;
+  recordFacilityEvent: (input: { facilityId: string; amount: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string }) => boolean;
   updateFacility: (id: string, patch: FacilityPatch) => boolean;
   deleteFacility: (id: string) => boolean;
 
@@ -474,7 +475,7 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
     const [base, folderId] = withFolder(s, party, l.companyId, 'employee');
     const id = uid('emp');
     const loan: EmployeeLoan = {
-      id, code: nextCode(s.employeeLoans.map((x) => x.code), 'LN-', 3), companyId: l.companyId, employeeName: party, department: '', principalAmount: l.amount, openingRecovered: 0, recoveredAmount: 0, interestRate: 0, tenureMonths: months,
+      id, code: nextCode(s.employeeLoans.map((x) => x.code), 'LN-', 3), companyId: l.companyId, employeeName: party, department: '', principalAmount: l.amount, openingRecovered: 0, recoveredAmount: 0, interestRate: 0, interestAmount: 0, tenureMonths: months,
       installmentAmount: Math.ceil(l.amount / months), recoveryMode: 'Auto-Deduct via Monthly Payroll', disbursementAccountId: l.accountId, disbursementDate: l.date, expectedClosureDate: addMonths(l.date, months), purpose: l.remarks, status: 'Active', events: [], seq: seqNow(),
     };
     return { base: { ...base, employeeLoans: [loan, ...s.employeeLoans] }, patch: { type: 'Employee Loan', party, folderId, loanId: id, loanAction: 'disburse' } };
@@ -482,7 +483,7 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   if (c.kind === 'employee-back') {
     const loan = s.employeeLoans.find((x) => x.id === c.target);
     if (!loan) return 'That loan no longer exists';
-    const left = round2(loan.principalAmount - loan.recoveredAmount);
+    const left = loanLeft(loan);
     if (l.amount > left + 0.005) return `${loan.code} has only ${formatINR(left)} left to recover`;
     const [base, folderId] = withFolder(s, loan.employeeName, loan.companyId, 'employee');
     return { base, patch: { type: 'Employee Loan', party: loan.employeeName, folderId, companyId: loan.companyId, loanId: loan.id, loanAction: 'recovery', channel: 'Bank Transfer / NEFT' } };
@@ -490,9 +491,8 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   if (k.pick === 'facility') {
     const f = s.facilities.find((x) => x.id === c.target);
     if (!f) return 'That record no longer exists';
-    if (extra > l.amount) return 'Interest can not be more than the amount';
-    const left = facilityLeft(f);
-    if (l.amount - extra > left + 0.005) return `${f.code} has only ${formatINR(left)} principal left. Enter the rest as interest.`;
+    const left = loanLeft(f);
+    if (l.amount > left + 0.005) return `${f.code} has only ${formatINR(left)} left. If the rest is interest, add it with Edit in Borrow & Lend first.`;
     const inter = f.nature === 'Inter-Company';
     const [base, folderId] = inter ? [s, undefined] : withFolder(s, f.partyName, f.companyId);
     const far = k.dir === 'out' ? f.accountId : f.toAccountId;
@@ -506,7 +506,6 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
         companyId: inter ? f.toCompanyId || f.companyId : f.companyId,
         facilityId: f.id,
         facilityAction: 'event',
-        interestComponent: extra || undefined,
         ...(inter ? (k.dir === 'out' ? { toAccountId: far } : { accountId: far, toAccountId: l.accountId }) : {}),
       },
     };
@@ -522,7 +521,7 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   const id = uid('fac');
   const f: BorrowLendFacility = {
     id, code: nextCode(s.facilities.map((x) => x.code), 'BL-', 3), nature: inter ? 'Inter-Company' : c.kind === 'borrow-new' ? 'Borrowing' : 'Lending', companyId: inter ? lender : l.companyId, toCompanyId: inter ? borrower : undefined, partyName: name,
-    accountId: inter ? from : l.accountId, toAccountId: inter ? to : undefined, principalAmount: l.amount, settledAmount: 0, interestRate: 0, tenureMonths: months, installmentAmount: Math.ceil(l.amount / months), disbursementDate: l.date, maturityDate: addMonths(l.date, months),
+    accountId: inter ? from : l.accountId, toAccountId: inter ? to : undefined, principalAmount: l.amount, settledAmount: 0, interestRate: 0, interestAmount: 0, tenureMonths: months, installmentAmount: Math.ceil(l.amount / months), disbursementDate: l.date, maturityDate: addMonths(l.date, months),
     utr: l.utr, purpose: l.remarks, status: 'Active', events: [], seq: seqNow(),
   };
   return {
@@ -1098,20 +1097,22 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (f) {
         if (t.facilityAction === 'create') {
           const principal = round2(f.principalAmount - t.amount + amount);
-          if (principal < f.settledAmount) return `${f.code} already has ${formatINR(f.settledAmount)} settled`;
-          facilities = facilities.map((x) => (x.id === f.id ? { ...x, principalAmount: principal, ...(openerOf(s.transactions, f.id)?.id === t.id ? { disbursementDate: p.date, maturityDate: movedEnd(x.disbursementDate, x.maturityDate, p.date, x.tenureMonths), accountId: p.accountId, toAccountId, utr: p.utr.trim() } : {}) } : x));
+          const interestAmount = interestAfter(f, principal);
+          if (loanTotal({ ...f, principalAmount: principal, interestAmount }) < loanPaid(f)) return `${f.code} already has ${formatINR(loanPaid(f))} settled`;
+          facilities = facilities.map((x) => (x.id === f.id ? { ...x, principalAmount: principal, interestAmount, ...(openerOf(s.transactions, f.id)?.id === t.id ? { disbursementDate: p.date, maturityDate: movedEnd(x.disbursementDate, x.maturityDate, p.date, x.tenureMonths), accountId: p.accountId, toAccountId, utr: p.utr.trim() } : {}) } : x));
         } else {
-          if (amount <= (t.interestComponent || 0)) return `Amount must be more than the interest part (${formatINR(t.interestComponent || 0)})`;
-          if (f.settledAmount - t.amount + amount > f.principalAmount + 0.5) return `${f.code} does not have that much principal left`;
+          if (f.interestAmount === undefined && amount < (t.interestComponent || 0)) return `Amount can not be less than the interest part (${formatINR(t.interestComponent || 0)})`;
+          if (amount - t.amount > loanLeft(f) + 0.5) return `${f.code} does not have that much left`;
         }
       }
       const l = s.employeeLoans.find((x) => x.id === t.loanId);
       let employeeLoans = s.employeeLoans;
       if (l) {
         if (t.loanAction === 'disburse') {
-          if (amount < l.recoveredAmount) return `${l.code} already has ${formatINR(l.recoveredAmount)} recovered`;
-          employeeLoans = employeeLoans.map((x) => (x.id === l.id ? { ...x, principalAmount: amount, disbursementDate: p.date, expectedClosureDate: movedEnd(x.disbursementDate, x.expectedClosureDate, p.date, x.tenureMonths), disbursementAccountId: p.accountId } : x));
-        } else if (l.recoveredAmount - t.amount + amount > l.principalAmount + 0.5) return `${l.code} does not have that much left to recover`;
+          const interestAmount = interestAfter(l, amount);
+          if (amount + (interestAmount || 0) < l.recoveredAmount) return `${l.code} already has ${formatINR(l.recoveredAmount)} recovered`;
+          employeeLoans = employeeLoans.map((x) => (x.id === l.id ? { ...x, principalAmount: amount, interestAmount, disbursementDate: p.date, expectedClosureDate: movedEnd(x.disbursementDate, x.expectedClosureDate, p.date, x.tenureMonths), disbursementAccountId: p.accountId } : x));
+        } else if (amount - t.amount > loanLeft(l) + 0.5) return `${l.code} does not have that much left to recover`;
       }
       return audit(
         {
@@ -1282,6 +1283,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   /* ---------- Borrow & lend ---------- */
   const createFacility = (i: FacilityDraft) =>
     change('borrowLend', (s) => {
+      if ((i.interestAmount || 0) < 0) return 'Interest can not be negative';
       if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
       if (!isDate(i.disbursementDate)) return 'Enter a date';
       if (!i.accountId) return 'Choose an account';
@@ -1304,12 +1306,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('borrowLend', (s) => {
       const f = s.facilities.find((x) => x.id === i.facilityId);
       if (!f) return 'That record no longer exists';
-      const interest = cleanAmount(i.interestComponent || 0);
-      const principal = cleanAmount(i.amount);
-      if (principal < 0 || interest < 0 || !(principal + interest > 0)) return 'Enter an amount above zero';
+      const amount = cleanAmount(i.amount);
+      if (!(amount > 0)) return 'Enter an amount above zero';
       if (!isDate(i.date)) return 'Enter a date';
-      const left = round2(f.principalAmount - f.settledAmount);
-      if (principal > left + 0.005) return `${f.code} has only ${formatINR(left)} principal left. Put anything extra under interest.`;
+      const left = loanLeft(f);
+      if (amount > left + 0.005) return `${f.code} has only ${formatINR(left)} left. If the rest is interest, add it with Edit first.`;
       const inter = f.nature === 'Inter-Company';
       if (inter && (!i.toAccountId || i.toAccountId === i.accountId)) return 'Choose two different accounts';
       const label = f.nature === 'Borrowing' ? 'Repayment' : f.nature === 'Lending' ? 'Receipt' : 'Settlement';
@@ -1324,15 +1325,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           remarks: `${f.code} ${label}${i.remarks.trim() ? ` — ${i.remarks.trim()}` : ''}`,
           accountId: i.accountId,
           toAccountId: inter ? i.toAccountId : undefined,
-          amount: round2(principal + interest),
-          interestComponent: interest || undefined,
+          amount,
           utr: i.utr.trim(),
           facilityId: f.id,
           facilityAction: 'event',
         },
       ]);
       const pref = f.nature === 'Borrowing' ? 'np-2' : 'np-3';
-      return audit(notify(next, { category: 'Banking & Imports', title: `${f.code} ${label.toLowerCase()} of ${formatINR(principal + interest)} recorded.`, targetPage: 'borrow-lend' }, pref), 'Borrow & Lend', `${label} recorded`, `${f.code} (${f.partyName}): ${formatINR(principal)} principal, ${formatINR(interest)} interest.`);
+      return audit(notify(next, { category: 'Banking & Imports', title: `${f.code} ${label.toLowerCase()} of ${formatINR(amount)} recorded.`, targetPage: 'borrow-lend' }, pref), 'Borrow & Lend', `${label} recorded`, `${f.code} (${f.partyName}): ${formatINR(amount)}, ${formatINR(round2(left - amount))} left.`);
     }, 'Payment recorded');
 
   const updateFacility = (id: string, p: FacilityPatch) =>
@@ -1358,7 +1358,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
       if (!isDate(i.disbursementDate)) return 'Enter a date';
       const before = alreadyDisbursed ? cleanAmount(alreadyRecoveredAmount || 0) : 0;
-      if (before > i.principalAmount) return 'Recovered amount is more than the loan';
+      if ((i.interestAmount || 0) < 0) return 'Interest can not be negative';
+      if (before > i.principalAmount + (i.interestAmount || 0)) return 'Recovered amount is more than the loan';
       if (!alreadyDisbursed && !i.disbursementAccountId) return 'Choose the account the loan is paid from';
       const id = uid('emp');
       const code = nextCode(s.employeeLoans.map((l) => l.code), 'LN-', 3);
@@ -1379,7 +1380,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!(i.amount > 0)) return 'Enter an amount above zero';
       if (!isDate(i.date)) return 'Enter a date';
       if (!i.accountId) return 'Choose an account';
-      const left = round2(l.principalAmount - l.recoveredAmount);
+      const left = loanLeft(l);
       if (i.amount > left + 0.005) return `${l.code} has only ${formatINR(left)} left to recover`;
       const [base, folderId] = withFolder(s, l.employeeName, l.companyId, 'employee');
       const next = addTxns(base, [

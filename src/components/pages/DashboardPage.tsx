@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Building2, Calendar, FileUp, Landmark, Receipt, SlidersHorizontal } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { inPeriod } from '../../lib/ledger';
+import { loanLeft } from '../../lib/loanMath';
 import { receivables as openInvoices, taxEntries } from '../../lib/reports';
 import type { PageId } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, todayISO } from '../../utils/format';
@@ -110,7 +111,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       )
       .reduce((s, w) => s + w.amount, 0);
     const empLoanOutstanding = filteredEmpLoans.reduce(
-      (s, l) => s + Math.max(0, l.principalAmount - l.recoveredAmount),
+      (s, l) => s + loanLeft(l),
       0
     );
     const empLoanRecovered = filteredEmpLoans.reduce((s, l) => s + l.recoveredAmount, 0);
@@ -122,13 +123,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
 
     const totalBorrow = filteredFacilities
       .filter((f) => f.nature === 'Borrowing')
-      .reduce((s, f) => s + Math.max(0, f.principalAmount - f.settledAmount), 0);
+      .reduce((s, f) => s + loanLeft(f), 0);
     const totalLend = filteredFacilities
       .filter((f) => f.nature === 'Lending')
-      .reduce((s, f) => s + Math.max(0, f.principalAmount - f.settledAmount), 0);
+      .reduce((s, f) => s + loanLeft(f), 0);
     const interCompany = filteredFacilities
       .filter((f) => f.nature === 'Inter-Company')
-      .reduce((s, f) => s + Math.max(0, f.principalAmount - f.settledAmount), 0);
+      .reduce((s, f) => s + loanLeft(f), 0);
 
     const taxes = taxEntries(state, compFilter).filter((e) => inPeriod(e.date, dateFilter, periods.start));
     const tax = (kind: string) => taxes.filter((e) => e.kind === kind).reduce((n, e) => n + e.tax, 0);

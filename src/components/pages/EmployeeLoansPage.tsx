@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import type { EmployeeLoan, StartAt } from '../../types/finance';
+import { loanInterest, loanLeft, loanTotal } from '../../lib/loanMath';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
@@ -9,7 +10,6 @@ import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section,
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
-const left = (l: EmployeeLoan) => Math.max(0, l.principalAmount - l.recoveredAmount);
 const tone = (s: string) => (s === 'Active' ? 'blue' : 'green');
 
 export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => {
@@ -28,6 +28,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
   const q = search.trim().toLowerCase();
   const rows = mine.filter((l) => (status === 'all' || l.status === status) && (!q || `${l.code} ${l.employeeName} ${l.department}`.toLowerCase().includes(q)));
   const given = mine.reduce((n, l) => n + l.principalAmount, 0);
+  const due = mine.reduce((n, l) => n + loanLeft(l), 0);
   const got = mine.reduce((n, l) => n + l.recoveredAmount, 0);
   const l = state.employeeLoans.find((x) => x.id === openId);
   useCompanySwitch(l && [l.companyId], () => (setOpenId(null), setEditing(false)));
@@ -68,7 +69,15 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
 
   if (l) {
     const w = find.trim().toLowerCase();
-    const events = l.events.filter((e) => !w || `${e.channel} ${e.utr} ${e.remarks} ${e.amount}`.toLowerCase().includes(w));
+    const interest = loanInterest(l);
+    const noted = l.interestAmount === undefined && l.interestRate > 0;
+    let owed = loanLeft(l);
+    const history = l.events.map((e) => {
+      const balance = owed;
+      owed = Math.round((owed + e.amount) * 100) / 100;
+      return { ...e, balance };
+    });
+    const events = history.filter((e) => !w || `${e.channel} ${e.utr} ${e.remarks} ${e.amount}`.toLowerCase().includes(w));
     return (
       <div className="space-y-5">
         <PageHead title={l.employeeName} onBack={() => setOpenId(null)} chips={<Badge label={l.status} tone={tone(l.status)} />}>
@@ -93,7 +102,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
               ['Disbursement Date', formatDisplayDate(l.disbursementDate)],
               ['Expected Closure', formatDisplayDate(l.expectedClosureDate)],
               ['Disbursed From', account(l.disbursementAccountId)],
-              ['Interest Rate', `${l.interestRate}% p.a.`],
+              ['Interest', noted ? `${l.interestRate}% noted, not added to the balance` : interest ? `${formatINR(interest)}${l.interestRate ? ` (${l.interestRate}% per year)` : ''}` : 'None'],
               ['Tenure', `${l.tenureMonths} Months`],
               ['Purpose', l.purpose],
             ]}
@@ -102,13 +111,19 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
         <Strip
           items={[
             { label: 'Disbursed Principal', value: formatINR(l.principalAmount) },
+            ...(interest
+              ? [
+                  { label: 'Interest', value: formatINR(interest) },
+                  { label: 'Total (Principal + Interest)', value: formatINR(loanTotal(l)) },
+                ]
+              : []),
             { label: 'Amount Recovered', value: formatINR(l.recoveredAmount), color: 'text-[#15803d]' },
-            { label: 'Outstanding Principal', value: formatINR(left(l)), color: 'text-[#b45309]' },
+            { label: 'Outstanding Balance', value: formatINR(loanLeft(l)), color: 'text-[#b45309]' },
           ]}
         />
         <div className={`${card} overflow-hidden`}>
           <h3 className="px-4 py-4 text-[14px] font-semibold">Repayment History & Payroll Recovery</h3>
-          <Table heads={['Date & Ref', 'Channel', 'Account', 'Remarks', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
+          <Table heads={['Date & Ref', 'Channel', 'Account', 'Remarks', 'Balance Left', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
             {events.map((e) => (
               <tr
                 key={e.id}
@@ -124,12 +139,13 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
                 <td>{e.channel}</td>
                 <td>{account(e.accountId) || '—'}</td>
                 <td className="text-[#475569]">{e.remarks}</td>
+                <td className="whitespace-nowrap">{formatINR(e.balance)}</td>
                 <td className="whitespace-nowrap text-right font-medium text-[#15803d]">+ {formatINR(e.amount)}</td>
               </tr>
             ))}
             {l.openingRecovered > 0 && (
               <tr>
-                <td className="px-4 py-3 text-[#475569]" colSpan={4}>
+                <td className="px-4 py-3 text-[#475569]" colSpan={5}>
                   Recovered before it was added here
                 </td>
                 <td className="px-4 py-3 text-right font-medium text-[#15803d]">+ {formatINR(l.openingRecovered)}</td>
@@ -154,7 +170,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
         items={[
           { label: 'Total Disbursed', value: formatINR(given) },
           { label: 'Recovered', value: formatINR(got), color: 'text-[#15803d]' },
-          { label: 'Outstanding Balance', value: formatINR(given - got), color: 'text-[#b45309]' },
+          { label: 'Outstanding Balance', value: formatINR(due), color: 'text-[#b45309]' },
         ]}
       />
       <Table
@@ -167,8 +183,10 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
             <td className="whitespace-nowrap font-medium">{x.code}</td>
             <td className="font-medium text-[#004cb6]">{x.employeeName}</td>
             <td className="whitespace-nowrap">{formatMonthLabel(x.expectedClosureDate.slice(0, 7))}</td>
-            <td className="whitespace-nowrap font-medium">{formatINR(x.principalAmount)}</td>
-            <td className="whitespace-nowrap font-medium">{formatINR(left(x))}</td>
+            <td className="whitespace-nowrap font-medium">
+              <Two a={formatINR(loanTotal(x))} b={loanInterest(x) ? `Incl. ${formatINR(loanInterest(x))} interest` : undefined} />
+            </td>
+            <td className="whitespace-nowrap font-medium">{formatINR(loanLeft(x))}</td>
             <td className="whitespace-nowrap">{formatINR(x.installmentAmount)}</td>
             <td className="whitespace-nowrap">{formatMonthLabel((x.events[0]?.date || x.disbursementDate).slice(0, 7))}</td>
             <td>

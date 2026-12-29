@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Plus, Repeat } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import type { BorrowLendFacility, BorrowLendNature, StartAt } from '../../types/finance';
+import { loanInterest, loanLeft, loanPaid, loanTotal } from '../../lib/loanMath';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { FacilityEventForm, FacilityForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
@@ -9,7 +10,6 @@ import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segme
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
-const left = (f: BorrowLendFacility) => Math.max(0, f.principalAmount - f.settledAmount);
 const TONE = { Borrowing: 'red', Lending: 'green', 'Inter-Company': 'amber' } as const;
 const NEW: Array<[BorrowLendNature, string, typeof Repeat]> = [
   ['Borrowing', 'Add New Borrowing', ArrowDownLeft],
@@ -38,7 +38,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const mine = useMemo(() => state.facilities.filter((f) => co === 'all' || f.companyId === co || f.toCompanyId === co), [state.facilities, co]);
   const q = search.trim().toLowerCase();
   const rows = mine.filter((f) => (nature === 'all' || f.nature === nature) && (status === 'all' || f.status === status) && (!q || `${f.code} ${f.partyName} ${f.purpose}`.toLowerCase().includes(q)));
-  const sum = (n: BorrowLendNature) => formatINR(mine.filter((f) => f.nature === n).reduce((s, f) => s + left(f), 0));
+  const sum = (n: BorrowLendNature) => formatINR(mine.filter((f) => f.nature === n).reduce((s, f) => s + loanLeft(f), 0));
   const f = state.facilities.find((x) => x.id === openId);
   useCompanySwitch(f && [f.companyId, f.toCompanyId], () => (setOpenId(null), setEditing(false)));
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
@@ -70,9 +70,18 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
 
   if (f) {
     const w = WORDS[f.nature];
-    const pct = Math.min(100, Math.round((f.settledAmount / Math.max(1, f.principalAmount)) * 100));
+    const pct = Math.min(100, Math.floor((loanPaid(f) / Math.max(1, loanTotal(f))) * 100));
     const days = Math.round((Date.parse(f.maturityDate) - Date.parse(todayISO())) / 86400000);
-    const interest = f.events.reduce((n, e) => n + e.interestComponent, 0);
+    const interest = loanInterest(f);
+    const noted = f.interestAmount === undefined && f.interestRate > 0;
+    // Newest first, so walk back from what is left now.
+    let owed = loanLeft(f);
+    const history = f.events.map((e) => {
+      const gave = e.kind === 'Disbursement' || e.kind === 'Transfer';
+      const row = { ...e, gave, paid: e.amount + e.interestComponent, balance: owed };
+      if (!gave) owed = Math.round((owed + row.paid) * 100) / 100;
+      return row;
+    });
     return (
       <div className="space-y-5">
         <PageHead
@@ -103,14 +112,13 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
               ['Primary Contact', f.contactPhone],
               ['Installment', formatINR(f.installmentAmount || 0)],
               ['Maturity Date', `${formatDisplayDate(f.maturityDate)}${f.status !== 'Active' ? '' : days >= 0 ? ` (${days} days left)` : ` (${-days} days late)`}`],
-              ['Interest Rate', `${f.interestRate}% p.a.`],
+              ['Interest', noted ? `${f.interestRate}% noted, not added to the balance` : interest ? `${formatINR(interest)}${f.interestRate ? ` (${f.interestRate}% per year)` : ''}` : 'None'],
               [w.amount, formatINR(f.principalAmount)],
               ['Disbursement Date', formatDisplayDate(f.disbursementDate)],
               ['UTR/REF', f.events[f.events.length - 1]?.utr],
               ['Duration', `${f.tenureMonths} Months`],
               [w.from, `${account(f.accountId)}${f.toAccountId ? ` → ${account(f.toAccountId)}` : ''}`],
               ...(f.purpose ? ([['Purpose', f.purpose]] as Array<[string, string]>) : []),
-              ...(interest ? ([['Interest Paid', formatINR(interest)]] as Array<[string, string]>) : []),
             ]}
           />
         </Section>
@@ -118,24 +126,25 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
           <div className="mb-2 flex justify-between text-[13px] font-medium">
             <span>Settlement Progress</span>
             <span>
-              {pct}% • {formatINR(f.settledAmount)} of {formatINR(f.principalAmount)}
+              {pct}% • {formatINR(loanPaid(f))} of {formatINR(loanTotal(f))}
             </span>
           </div>
           <Bar pct={pct} color="#15803d" />
         </div>
-        <div className={`grid gap-4 sm:grid-cols-2 ${f.nature === 'Lending' ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+        <div className={`grid gap-4 sm:grid-cols-2 ${interest ? 'lg:grid-cols-5' : 'lg:grid-cols-3'}`}>
           <Tile label={w.given} value={formatINR(f.principalAmount)} />
-          <Tile label={w.done} value={formatINR(f.settledAmount)} color="text-[#15803d]" />
-          <Tile label={w.left} value={formatINR(left(f))} color="text-[#b45309]" />
-          {f.nature === 'Lending' && <Tile label="Final Maturity Date" value={formatDisplayDate(f.maturityDate)} />}
+          {interest > 0 && <Tile label="Interest" value={formatINR(interest)} />}
+          {interest > 0 && <Tile label="Total (Principal + Interest)" value={formatINR(loanTotal(f))} />}
+          <Tile label={w.done} value={formatINR(loanPaid(f))} color="text-[#15803d]" />
+          <Tile label={w.left} value={formatINR(loanLeft(f))} color="text-[#b45309]" />
         </div>
         <div className={`${card} overflow-hidden`}>
           <div className="flex items-center justify-between px-4 py-4">
             <h3 className="text-[14px] font-semibold">{w.history}</h3>
             <span className="text-[12px] text-[#475569]">{f.events.length} entries</span>
           </div>
-          <Table heads={['Date & Ref', 'Account', 'Principal', 'Interest', 'Remarks', 'Type>']}>
-            {f.events.map((e) => (
+          <Table heads={['Date & Ref', 'Account', 'Amount', 'Balance Left', 'Remarks', 'Type>']}>
+            {history.map((e) => (
               <tr
                 key={e.id}
                 className={rowCls}
@@ -148,11 +157,11 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
                   <Two a={formatDisplayDate(e.date)} b={e.utr} mono />
                 </td>
                 <td>{account(e.accountId)}</td>
-                <td className="whitespace-nowrap font-medium">{formatINR(e.amount)}</td>
-                <td className="whitespace-nowrap">{e.interestComponent ? formatINR(e.interestComponent) : '—'}</td>
+                <td className="whitespace-nowrap font-medium">{formatINR(e.paid)}</td>
+                <td className="whitespace-nowrap">{e.gave ? '—' : formatINR(e.balance)}</td>
                 <td className="text-[#475569]">{e.remarks}</td>
                 <td className="text-right">
-                  <Badge label={e.kind} tone={e.kind === 'Disbursement' || e.kind === 'Transfer' ? 'blue' : 'green'} />
+                  <Badge label={e.kind} tone={e.gave ? 'blue' : 'green'} />
                 </td>
               </tr>
             ))}
@@ -181,7 +190,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
       />
       <Table
         className={card}
-        heads={['ID', 'Party', 'Nature', 'Principal', 'Settled', 'Outstanding', 'Status', 'Action>']}
+        heads={['ID', 'Party', 'Nature', 'Total', 'Settled', 'Outstanding', 'Status', 'Action>']}
         empty={!rows.length && (mine.length ? <EmptyState title="Nothing matches" text="Try another search or filter." /> : <EmptyState title="Nothing borrowed or lent yet" text="Record a loan you took, money you lent, or an advance between your companies." action={{ label: 'Create New', onClick: () => setCreating('Borrowing') }} />)}
       >
         {rows.map((x) => (
@@ -193,9 +202,11 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
             <td>
               <Badge label={x.nature} tone={TONE[x.nature]} />
             </td>
-            <td className="whitespace-nowrap font-medium">{formatINR(x.principalAmount)}</td>
-            <td className="whitespace-nowrap text-[#15803d]">{formatINR(x.settledAmount)}</td>
-            <td className="whitespace-nowrap font-medium">{formatINR(left(x))}</td>
+            <td className="whitespace-nowrap font-medium">
+              <Two a={formatINR(loanTotal(x))} b={loanInterest(x) ? `Incl. ${formatINR(loanInterest(x))} interest` : undefined} />
+            </td>
+            <td className="whitespace-nowrap text-[#15803d]">{formatINR(loanPaid(x))}</td>
+            <td className="whitespace-nowrap font-medium">{formatINR(loanLeft(x))}</td>
             <td>
               <Badge label={x.status} tone={x.status === 'Active' ? 'blue' : 'green'} />
             </td>

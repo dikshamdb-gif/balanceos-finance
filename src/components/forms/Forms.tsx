@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import { CARDS_ON } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
 import { addMonths } from '../../lib/ledger';
+import { interestAfter, interestFor, loanInterest, loanLeft } from '../../lib/loanMath';
 import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
@@ -186,6 +187,36 @@ export const TransferForm: React.FC<FormProps & { from?: string; to?: string; am
   );
 };
 
+/** What the interest box holds: a yearly rate for the whole duration, or a fixed amount. */
+type InterestInput = { by: 'rate' | 'amount'; interest: string };
+const startInterest = (old?: BorrowLendFacility | EmployeeLoan): InterestInput => {
+  if (!old) return { by: 'rate', interest: '' };
+  const fromRate = old.interestRate > 0 && interestAfter(old, old.principalAmount * 2) !== old.interestAmount;
+  return fromRate ? { by: 'rate', interest: String(old.interestRate) } : { by: 'amount', interest: old.interestAmount ? String(old.interestAmount) : '' };
+};
+/** The rate and total interest to save. An older loan left blank keeps what it had. */
+const readInterest = (f: InterestInput, amount: number, months: number, old?: BorrowLendFacility | EmployeeLoan) => {
+  if (old && old.interestAmount === undefined && f.interest === '') return { interestRate: old.interestRate, interestAmount: undefined };
+  const n = num(f.interest);
+  return f.by === 'rate' ? { interestRate: n, interestAmount: interestFor(amount, n, months) } : { interestRate: 0, interestAmount: n };
+};
+const InterestField: React.FC<{ value: InterestInput; onChange: (v: InterestInput) => void; amount: number; months: number; old?: BorrowLendFacility | EmployeeLoan }> = ({ value, onChange, amount, months, old }) => {
+  const now = readInterest(value, amount, months, old);
+  const interest = now.interestAmount ?? (old ? loanInterest(old) : 0);
+  const noted = old && old.interestAmount === undefined && value.interest === '' && old.interestRate > 0 ? `${old.interestRate}% was noted, but not added to the balance. Enter it to add.` : '';
+  return (
+    <div className="relative min-w-0">
+      <Field label="Interest (optional)" hint={noted || (amount > 0 && interest > 0 ? `${formatINR(amount)} + ${formatINR(interest)} interest = ${formatINR(amount + interest)} in all` : 'Leave blank for no interest')}>
+        <input type="number" min="0" max={value.by === 'rate' ? 100 : undefined} step="0.01" placeholder="0" value={value.interest} onChange={(e) => onChange({ ...value, interest: e.target.value })} />
+      </Field>
+      <select aria-label="Interest is a rate or an amount" value={value.by} onChange={(e) => onChange({ by: e.target.value as InterestInput['by'], interest: '' })} className="absolute right-0 top-[-3px] h-[22px] rounded-[6px] text-[11px] font-medium text-[#004cb6]">
+        <option value="rate">% per year</option>
+        <option value="amount">Fixed ₹</option>
+      </select>
+    </div>
+  );
+};
+
 /** An instalment that is just amount ÷ months is left blank on Edit, so it keeps following the amount. */
 const ownEmi = (emi: number, amount: number, months: number) => (emi && Math.abs(emi - amount / Math.max(1, months)) > 1 ? String(emi) : '');
 
@@ -200,9 +231,9 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
     old
       ? {
           party: old.partyName, phone: old.contactPhone || '', company: old.companyId, toCompany: old.toCompanyId || '', account: old.accountId, toAccount: old.toAccountId || '', amount: String(old.principalAmount),
-          emi: ownEmi(old.installmentAmount, old.principalAmount, old.tenureMonths), rate: old.interestRate ? String(old.interestRate) : '', tenure: String(old.tenureMonths), due: old.dueDay ? String(old.dueDay) : '', date: old.disbursementDate, utr: old.utr, purpose: old.purpose,
+          emi: ownEmi(old.installmentAmount, old.principalAmount + (old.interestAmount || 0), old.tenureMonths), ...startInterest(old), tenure: String(old.tenureMonths), due: old.dueDay ? String(old.dueDay) : '', date: old.disbursementDate, utr: old.utr, purpose: old.purpose,
         }
-      : { party: '', phone: '', company, toCompany: '', account, toAccount: '', amount: '', emi: '', rate: '', tenure: '12', due: '', date: todayISO(), utr: '', purpose: '' }
+      : { party: '', phone: '', company, toCompany: '', account, toAccount: '', amount: '', emi: '', ...startInterest(), tenure: '12', due: '', date: todayISO(), utr: '', purpose: '' }
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const inter = nature === 'Inter-Company';
@@ -211,7 +242,8 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
   const months = Math.max(1, Math.round(num(f.tenure)));
   const name = (id: string) => state.companies.find((c) => c.id === id)?.name || '';
   const maturity = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.maturityDate : addMonths(f.date, months);
-  const autoEmi = Math.round(num(f.amount) / months);
+  const cost = readInterest(f, num(f.amount), months, old);
+  const autoEmi = Math.round((num(f.amount) + (cost.interestAmount || 0)) / months);
   const field = {
     amount: (label: string) => (
       <Field label={label}>
@@ -223,11 +255,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
         <input type="number" min="0" step="0.01" placeholder={autoEmi ? String(autoEmi) : 'Auto-Cal'} value={f.emi} onChange={(e) => set({ emi: e.target.value })} />
       </Field>
     ),
-    rate: (label: string) => (
-      <Field label={label}>
-        <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.rate} onChange={(e) => set({ rate: e.target.value })} />
-      </Field>
-    ),
+    interest: <InterestField value={f} onChange={set} amount={num(f.amount)} months={months} old={old} />,
     tenure: (label: string) => (
       <Field label={label} hint={maturity ? `Matures ${formatDisplayDate(maturity)}` : undefined}>
         <input type="number" min="1" max="600" required value={f.tenure} onChange={(e) => set({ tenure: e.target.value })} />
@@ -258,7 +286,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
             accountId: f.account,
             toAccountId: f.toAccount || undefined,
             principalAmount: num(f.amount),
-            interestRate: num(f.rate),
+            ...cost,
             tenureMonths: months,
             installmentAmount: num(f.emi) || autoEmi,
             dueDay: num(f.due) || undefined,
@@ -279,7 +307,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
           accountId: f.account,
           toAccountId: inter ? f.toAccount : undefined,
           principalAmount: num(f.amount),
-          interestRate: num(f.rate),
+          ...cost,
           tenureMonths: months,
           installmentAmount: num(f.emi) || autoEmi,
           dueDay: num(f.due) || undefined,
@@ -325,9 +353,9 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
               {field.amount('Transfer Amount (₹)')}
               {field.date('Transfer Date')}
               {field.utr}
-              {old && field.tenure('Duration (Months)')}
-              {old && field.emi}
-              {old && field.rate('Interest Rate (% p.a.)')}
+              {field.tenure('Duration (Months)')}
+              {field.interest}
+              {field.emi}
               <Field label="Purpose" className="sm:col-span-3">
                 <textarea rows={3} placeholder="Remarks here..." value={f.purpose} onChange={(e) => set({ purpose: e.target.value })} />
               </Field>
@@ -356,9 +384,9 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
           <Section title={nature === 'Borrowing' ? '2. Sanctioned Amount, Fee & EMI Terms' : '2. Amount, Interest & Expected Return Date'}>
             <div className="grid gap-4 sm:grid-cols-3">
               {field.amount(nature === 'Borrowing' ? 'Sanctioned Principal (₹) *' : 'Amount Lent (₹) *')}
-              {field.emi}
-              {field.rate(nature === 'Borrowing' ? 'Interest Rate (% p.a.)' : 'Interest Receivable (% p.a.)')}
               {field.tenure(nature === 'Borrowing' ? 'Tenure (Months)' : 'Duration (Months)')}
+              {field.interest}
+              {field.emi}
               {nature === 'Borrowing' ? (
                 <Field label="Monthly EMI Due Day">
                   <input type="number" min="1" max="31" placeholder={f.date ? String(Number(f.date.slice(8))) : '5'} value={f.due} onChange={(e) => set({ due: e.target.value })} />
@@ -381,17 +409,13 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
   );
 };
 
-/** One month's simple interest on what is still owed. */
-const monthInterest = (f?: BorrowLendFacility) => (f ? Math.round((Math.max(0, f.principalAmount - f.settledAmount) * f.interestRate) / 1200) : 0);
-
 /** Repayment, recovery or settlement of something already open. */
 export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFacility; nature?: BorrowLendNature; swap?: React.ReactNode }> = ({ onDone, onCancel, facility, nature, tabs, swap }) => {
   const { state, recordFacilityEvent } = useFinance();
   const open = state.facilities.filter((x) => x.status === 'Active' && (!nature || x.nature === nature) && (state.selectedCompanyId === 'all' || x.companyId === state.selectedCompanyId || x.toCompanyId === state.selectedCompanyId));
   const seed = (x?: BorrowLendFacility) => ({
     id: x?.id || '',
-    principal: x ? String(Math.min(x.principalAmount - x.settledAmount, x.installmentAmount || x.principalAmount - x.settledAmount)) : '',
-    interest: x ? String(monthInterest(x)) : '',
+    amount: x ? String(Math.min(loanLeft(x), x.installmentAmount || loanLeft(x))) : '',
     // Settling an inter-company advance moves the money back the other way.
     account: (x?.nature === 'Inter-Company' ? x.toAccountId : x?.accountId) || '',
     toAccount: (x?.nature === 'Inter-Company' && x.accountId) || '',
@@ -401,15 +425,16 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
   const x = state.facilities.find((y) => y.id === f.id);
   const kind = x?.nature || nature;
   const inter = kind === 'Inter-Company';
-  const total = num(f.principal) + num(f.interest);
-  const left = x ? x.principalAmount - x.settledAmount : 0;
+  const total = num(f.amount);
+  const left = x ? loanLeft(x) : 0;
+  const after = Math.round((left - total) * 100) / 100;
   const page = Boolean(tabs);
   return (
     <form
       className={shell(page)}
       onSubmit={(e) => {
         e.preventDefault();
-        if (recordFacilityEvent({ facilityId: f.id, amount: num(f.principal), interestComponent: num(f.interest), accountId: f.account, toAccountId: f.toAccount || undefined, date: f.date, utr: f.utr, remarks: f.remarks })) onDone();
+        if (recordFacilityEvent({ facilityId: f.id, amount: total, accountId: f.account, toAccountId: f.toAccount || undefined, date: f.date, utr: f.utr, remarks: f.remarks })) onDone();
       }}
     >
       {tabs && <Section className="!pb-2">{tabs}</Section>}
@@ -421,28 +446,24 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
               <option value="">Choose</option>
               {(facility ? [facility] : open).map((y) => (
                 <option key={y.id} value={y.id}>
-                  {y.partyName} (Outstanding: {formatINR(y.principalAmount - y.settledAmount)})
+                  {y.partyName} (Outstanding: {formatINR(loanLeft(y))})
                 </option>
               ))}
             </select>
           </Field>
-          {inter ? (
+          {inter && (
             <Field label="Receiving Entity Bank Account *">
               <select required value={f.toAccount} onChange={(e) => set({ toAccount: e.target.value })}>
                 <AccountOptions only={notCard} company={x?.companyId} />
               </select>
             </Field>
-          ) : (
-            <Field label="Interest Component (₹)">
-              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.interest} onChange={(e) => set({ interest: e.target.value })} />
-            </Field>
           )}
           <div className="relative">
-            <Field label={inter ? 'Settlement Amount (₹) *' : 'Principal Amount (₹) *'}>
-              <input type="number" min="0" step="0.01" required placeholder="0.00" value={f.principal} onChange={(e) => set({ principal: e.target.value })} />
+            <Field label={inter ? 'Settlement Amount (₹) *' : kind === 'Lending' ? 'Amount Received (₹) *' : 'Amount Paid (₹) *'} hint={x && total > 0 ? (after > 0 ? `${formatINR(after)} will be left` : after < 0 ? `${formatINR(-after)} more than what is left` : 'This closes the loan') : undefined}>
+              <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
             </Field>
             {x && (
-              <button type="button" onClick={() => set({ principal: String(left) })} className={`${linkBtn} absolute right-0 top-0 !text-[11px]`}>
+              <button type="button" onClick={() => set({ amount: String(left) })} className={`${linkBtn} absolute right-0 top-0 !text-[11px]`}>
                 Full amount {formatINR(left)}
               </button>
             )}
@@ -477,18 +498,20 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
   const [f, setF] = useState(
     old
       ? {
-          name: old.employeeName, amount: String(old.principalAmount), left: String(old.principalAmount - old.openingRecovered), rate: old.interestRate ? String(old.interestRate) : '', tenure: String(old.tenureMonths),
-          emi: ownEmi(old.installmentAmount, old.principalAmount, old.tenureMonths), mode: old.recoveryMode, account: old.disbursementAccountId, date: old.disbursementDate, purpose: old.purpose,
+          name: old.employeeName, amount: String(old.principalAmount), left: '', got: String(old.openingRecovered), ...startInterest(old), tenure: String(old.tenureMonths),
+          emi: ownEmi(old.installmentAmount, old.principalAmount + (old.interestAmount || 0), old.tenureMonths), mode: old.recoveryMode, account: old.disbursementAccountId, date: old.disbursementDate, purpose: old.purpose,
         }
-      : { name: '', amount: '', left: '', rate: '', tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', account, date: todayISO(), purpose: '' }
+      : { name: '', amount: '', left: '', got: '', ...startInterest(), tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', account, date: todayISO(), purpose: '' }
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   // The account decides which company's books this belongs to.
   const home = state.accounts.find((a) => a.id === f.account)?.companyId || old?.companyId || company;
   const months = Math.max(1, Math.round(num(f.tenure)));
-  const autoEmi = Math.ceil(num(f.amount) / months);
+  const cost = readInterest(f, num(f.amount), months, old);
+  const total = Math.round((num(f.amount) + (cost.interestAmount || 0)) * 100) / 100;
+  const autoEmi = Math.ceil(total / months);
   const closes = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.expectedClosureDate : addMonths(f.date, months);
-  const recovered = f.left === '' ? 0 : Math.max(0, num(f.amount) - num(f.left));
+  const recovered = f.left === '' ? 0 : Math.max(0, Math.round((total - num(f.left)) * 100) / 100);
   return (
     <form
       className={shell(true)}
@@ -500,8 +523,8 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           const saved = updateEmployeeLoan(old.id, {
             employeeName,
             principalAmount: num(f.amount),
-            openingRecovered: existing ? num(f.amount) - num(f.left) : 0,
-            interestRate: num(f.rate),
+            openingRecovered: existing ? num(f.got) : 0,
+            ...cost,
             tenureMonths: months,
             installmentAmount: num(f.emi) || autoEmi,
             recoveryMode: f.mode,
@@ -519,7 +542,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           department: '',
           principalAmount: num(f.amount),
           alreadyRecoveredAmount: existing ? recovered : 0,
-          interestRate: num(f.rate),
+          ...cost,
           tenureMonths: months,
           installmentAmount: num(f.emi) || autoEmi,
           recoveryMode: f.mode,
@@ -545,12 +568,17 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           <Field label={existing ? 'Original Loan Amount (₹) *' : 'Principal Amount (₹) *'}>
             <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
           </Field>
-          {existing && (
+          {existing && old && (
+            <Field label="Recovered Before It Was Added Here (₹)">
+              <input type="number" min="0" step="0.01" placeholder="0" value={f.got} onChange={(e) => set({ got: e.target.value })} />
+            </Field>
+          )}
+          {existing && !old && (
             <>
-              <Field label={old ? 'Outstanding When Added Here (₹) *' : 'Outstanding Principal (₹) *'}>
+              <Field label="Outstanding Now, With Interest (₹) *">
                 <input type="number" min="0" step="0.01" required placeholder="0.00" value={f.left} onChange={(e) => set({ left: e.target.value })} />
               </Field>
-              <Field label="Principal Already Recovered (₹)">
+              <Field label="Already Recovered (₹)">
                 <input readOnly value={formatINR(recovered)} className="!bg-[#f8fafc]" />
               </Field>
             </>
@@ -558,9 +586,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           <Field label="Repayment Tenure (Months)" hint={closes ? `Closes ${formatDisplayDate(closes)}` : undefined}>
             <input type="number" min="1" max="360" required value={f.tenure} onChange={(e) => set({ tenure: e.target.value })} />
           </Field>
-          <Field label="Interest Rate (% p.a.)">
-            <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.rate} onChange={(e) => set({ rate: e.target.value })} />
-          </Field>
+          <InterestField value={f} onChange={set} amount={num(f.amount)} months={months} old={old} />
           <Field label={existing ? 'Agreed Monthly Instalment (₹)' : 'Installment Amount (₹)'}>
             <input type="number" min="0" step="0.01" placeholder={autoEmi ? String(autoEmi) : 'Auto-Cal'} value={f.emi} onChange={(e) => set({ emi: e.target.value })} />
           </Field>
@@ -593,15 +619,17 @@ export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: Re
   const [company, setCompany] = useState(startCompany);
   const page = Boolean(tabs);
   const open = state.employeeLoans.filter((l) => l.status === 'Active' && (page ? l.companyId === company : state.selectedCompanyId === 'all' || l.companyId === state.selectedCompanyId));
-  const seed = (l?: EmployeeLoan) => ({ id: l?.id || '', amount: l ? String(Math.min(l.principalAmount - l.recoveredAmount, l.installmentAmount || l.principalAmount)) : '', account: l?.disbursementAccountId || '' });
+  const seed = (l?: EmployeeLoan) => ({ id: l?.id || '', amount: l ? String(Math.min(loanLeft(l), l.installmentAmount || loanLeft(l))) : '', account: l?.disbursementAccountId || '' });
   const start = useStartAccount();
   const [f, setF] = useState({ ...seed(loan), channel: 'Payroll Salary Deduction', date: todayISO(), utr: '', remarks: '', ...(loan ? {} : { account: start }) });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const accountFor = useAccountFor();
+  const picked = state.employeeLoans.find((l) => l.id === f.id);
+  const due = picked && loanLeft(picked);
   const deposit = (
     <Field label="Deposit To Account">
       <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-        <AccountOptions only={notCard} company={state.employeeLoans.find((l) => l.id === f.id)?.companyId || company} />
+        <AccountOptions only={notCard} company={picked?.companyId || company} />
       </select>
     </Field>
   );
@@ -640,12 +668,12 @@ export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: Re
               <option value="">Choose</option>
               {(loan ? [loan] : open).map((x) => (
                 <option key={x.id} value={x.id}>
-                  {x.employeeName} (Outstanding: {formatINR(x.principalAmount - x.recoveredAmount)} • EMI: {formatINR(x.installmentAmount)})
+                  {x.employeeName} (Outstanding: {formatINR(loanLeft(x))} • EMI: {formatINR(x.installmentAmount)})
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="Amount Recovered (₹) *">
+          <Field label="Amount Recovered (₹) *" hint={due === undefined || !num(f.amount) ? undefined : due > num(f.amount) ? `${formatINR(due - num(f.amount))} will be left` : due < num(f.amount) ? `${formatINR(num(f.amount) - due)} more than what is left` : 'This closes the loan'}>
             <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
           </Field>
           <Field label="Recovery Channel">

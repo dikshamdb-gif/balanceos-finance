@@ -93,7 +93,7 @@ const NONE: Partial<Record<BankKind, string>> = {
 };
 
 /** Who or what the money belongs to: a name, or the loan, account or partner it settles. */
-export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, companyId, amount, name, books, className = cell }) => {
+export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, companyId, name, books, className = cell }) => {
   const saved = useFinance().state;
   const state = books || saved;
   const k = KINDS[value.kind];
@@ -124,10 +124,7 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, compan
       value={value.target}
       disabled={!list.length}
       onChange={(e) => {
-        const left = list.find((x) => x.id === e.target.value)?.left;
-        // More than the principal still open can only be interest.
-        const over = k.extra === 'interest' && left !== undefined && amount > left ? String(Math.round((amount - left) * 100) / 100) : '';
-        onChange({ ...value, target: e.target.value, extra: k.extra === 'interest' ? over : value.extra });
+        onChange({ ...value, target: e.target.value });
       }}
       className={`${className} disabled:bg-[#f8fafc] disabled:text-[#64748b]`}
     >
@@ -146,6 +143,6 @@ export const ExtraCell: React.FC<Props> = ({ value, onChange, name, className = 
   const inv = state.invoices.find((i) => i.id === value.invoiceId);
   const extra = inv ? (inv.currency === 'USD' ? undefined : 'tds') : KINDS[value.kind].extra;
   if (!extra) return <span className="text-[#94a3b8]">—</span>;
-  const [label, hint] = { tds: ['TDS cut by client', 'TDS ₹'], gst: ['Inclusive GST percent', 'GST %'], interest: ['interest part', 'Interest ₹'], months: ['tenure in months', 'Months'] }[extra];
+  const [label, hint] = { tds: ['TDS cut by client', 'TDS ₹'], gst: ['Inclusive GST percent', 'GST %'], months: ['tenure in months', 'Months'] }[extra];
   return <input type="number" min="0" max={extra === 'gst' ? 100 : extra === 'months' ? 360 : undefined} step={extra === 'months' ? 1 : 0.01} aria-label={`${name} ${label}`} title={label} placeholder={hint} value={value.extra} onChange={(e) => onChange({ ...value, extra: e.target.value })} className={`${className} no-spin`} />;
 };

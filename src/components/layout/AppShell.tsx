@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Landmark, Menu, Receipt, Users, X } from 'lucide-react';
+import { loanLeft } from '../../lib/loanMath';
 import { isOffered } from '../../lib/features';
 import { PAGE_PERMISSION, invoiceDue, useFinance } from '../../context/FinanceContext';
 import type { PageId } from '../../types/finance';
@@ -97,8 +98,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
       ...state.invoices.filter((i) => own(i.companyId) && has(i.invoiceNo, i.client)).map((i) => ({ kind: 'Invoice', title: `${i.invoiceNo} — ${i.client}`, sub: i.status === 'Paid' ? 'Paid' : `${i.status} • ${formatMoney(invoiceDue(i), i.currency)} due`, page: 'invoices' as const })),
       ...state.accounts.filter((a) => isOffered(a) && own(a.companyId) && has(a.displayName, a.bankName)).map((a) => ({ kind: a.type, title: a.displayName, sub: formatINR(a.balance), page: 'banking' as const })),
       ...state.folders.filter((f) => own(f.companyId) && has(f.name, f.description)).map((f) => ({ kind: 'Folder', title: f.name, sub: [companyOf(f.companyId), f.description].filter(Boolean).join(' • '), page: 'folders' as const })),
-      ...state.facilities.filter((f) => own(f.companyId, f.toCompanyId) && has(f.partyName, f.code)).map((f) => ({ kind: f.nature, title: f.partyName, sub: `${f.code} • ${formatINR(f.principalAmount - f.settledAmount)} left`, page: 'borrow-lend' as const })),
-      ...state.employeeLoans.filter((l) => own(l.companyId) && has(l.employeeName, l.code)).map((l) => ({ kind: 'Loan', title: l.employeeName, sub: `${l.code} • ${formatINR(l.principalAmount - l.recoveredAmount)} left`, page: 'employee-loans' as const })),
+      ...state.facilities.filter((f) => own(f.companyId, f.toCompanyId) && has(f.partyName, f.code)).map((f) => ({ kind: f.nature, title: f.partyName, sub: `${f.code} • ${formatINR(loanLeft(f))} left`, page: 'borrow-lend' as const })),
+      ...state.employeeLoans.filter((l) => own(l.companyId) && has(l.employeeName, l.code)).map((l) => ({ kind: 'Loan', title: l.employeeName, sub: `${l.code} • ${formatINR(loanLeft(l))} left`, page: 'employee-loans' as const })),
     ];
     return out.filter((x) => can(PAGE_PERMISSION[x.page])).slice(0, 10);
   }, [query, state.transactions, state.invoices, state.accounts, state.folders, state.facilities, state.employeeLoans, state.companies, state.selectedCompanyId, can]);

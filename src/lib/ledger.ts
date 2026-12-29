@@ -14,6 +14,7 @@ import type {
   Transaction,
 } from '../types/finance';
 import { todayISO } from '../utils/format';
+import { splitInterest } from './loanMath';
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -103,7 +104,7 @@ export function byNewest(a: Transaction, b: Transaction): number {
 
 /** Recomputes every derived figure from the stored records. */
 export function derive(s: AppState): AppState {
-  const transactions = [...s.transactions].sort(byNewest);
+  const transactions = splitInterest([...s.transactions].sort(byNewest), s.facilities, s.employeeLoans);
   const delta = new Map<string, { in: number; out: number }>();
   const byInvoice = new Map<string, Transaction[]>();
   const byLoan = new Map<string, Transaction[]>();
@@ -149,7 +150,7 @@ export function derive(s: AppState): AppState {
         remarks: t.remarks,
       }));
     const recoveredAmount = round2((l.openingRecovered || 0) + events.reduce((n, e) => n + e.amount, 0));
-    return { ...l, events, recoveredAmount, status: recoveredAmount >= l.principalAmount ? 'Closed' : 'Active' };
+    return { ...l, events, recoveredAmount, status: recoveredAmount >= l.principalAmount + (l.interestAmount || 0) - 0.005 ? 'Closed' : 'Active' };
   });
 
   const facilities = s.facilities.map((f): BorrowLendFacility => {
@@ -177,7 +178,7 @@ export function derive(s: AppState): AppState {
     const settledAmount = round2(
       rows.filter((t) => t.facilityAction === 'event').reduce((n, t) => n + t.amount - (t.interestComponent || 0), 0)
     );
-    return { ...f, events, settledAmount, status: settledAmount >= f.principalAmount ? 'Settled' : 'Active' };
+    return { ...f, events, settledAmount, status: settledAmount >= f.principalAmount - 0.005 ? 'Settled' : 'Active' };
   });
 
   const newestFirst = <T extends { at: string }>(rows: T[]) => [...rows].sort((a, b) => b.at.localeCompare(a.at));

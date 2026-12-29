@@ -210,7 +210,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <div className={`${card} overflow-hidden`}>
             <h3 className="px-4 py-3 text-[14px] font-semibold">Statement Review & Matches</h3>
-            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Type', 'Party / Category', 'GST / Interest', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
+            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Type', 'Party / Category', 'GST / Months', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
               {rows.map((r) => (
                 <tr key={r.line} className={`[&>td]:px-4 [&>td]:py-2.5 ${r.include ? '' : 'text-[#94a3b8]'}`}>
                   <td>

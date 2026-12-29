@@ -1,6 +1,7 @@
 import { isOffered } from './features';
-import type { AppState, BorrowLendFacility, FolderItem, PageId, Transaction } from '../types/finance';
-import { cashLegs, derive, round2 } from './ledger';
+import type { AppState, FolderItem, PageId, Transaction } from '../types/finance';
+import { cashLegs, derive } from './ledger';
+import { loanLeft } from './loanMath';
 import type { PartyKind } from './parties';
 
 /** Everything a bank line can turn out to be. The direction is which way money moved in that bank account. */
@@ -14,7 +15,7 @@ export interface BankChoice {
   party: string;
   /** Account, loan, facility or partner, for the other kinds. */
   target: string;
-  /** GST %, interest ₹ or months, as `extra` of the kind says. With an invoice: the TDS ₹ the client kept back. */
+  /** GST % or months, as `extra` of the kind says. With an invoice: the TDS ₹ the client kept back. */
   extra: string;
   invoiceId: string;
 }
@@ -26,29 +27,28 @@ interface KindInfo {
   saved: string;
   party?: PartyKind;
   pick?: 'account' | 'other-company' | 'facility' | 'loan' | 'partner';
-  extra?: 'gst' | 'interest' | 'months';
+  extra?: 'gst' | 'months';
 }
 export const KINDS: Record<BankKind, KindInfo> = {
   expense: { label: 'Expense', dir: 'out', page: 'transactions', saved: 'Expense saved', party: 'vendor', extra: 'gst' },
   'transfer-out': { label: 'Account Transfer', dir: 'out', page: 'banking', saved: 'Transfer saved in Banking', pick: 'account' },
-  'borrow-repay': { label: 'Borrow Repayment', dir: 'out', page: 'borrow-lend', saved: 'Repayment saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'borrow-repay': { label: 'Borrow Repayment', dir: 'out', page: 'borrow-lend', saved: 'Repayment saved in Borrow & Lend', pick: 'facility' },
   'lend-new': { label: 'Lend (New)', dir: 'out', page: 'borrow-lend', saved: 'Lending saved in Borrow & Lend', party: 'party', extra: 'months' },
   'employee-new': { label: 'Employee Loan Given', dir: 'out', page: 'employee-loans', saved: 'Loan saved in Employee Loans', party: 'employee', extra: 'months' },
   withdraw: { label: 'Partner Withdrawal', dir: 'out', page: 'withdrawals', saved: 'Withdrawal saved in Withdrawals', pick: 'partner' },
   'inter-new-out': { label: 'Inter-Company Given', dir: 'out', page: 'borrow-lend', saved: 'Inter-company entry saved in Borrow & Lend', pick: 'other-company', extra: 'months' },
-  'inter-repay-out': { label: 'Inter-Company Repayment', dir: 'out', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'inter-repay-out': { label: 'Inter-Company Repayment', dir: 'out', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility' },
   income: { label: 'Income', dir: 'in', page: 'transactions', saved: 'Income saved', party: 'client', extra: 'gst' },
   'transfer-in': { label: 'Account Transfer', dir: 'in', page: 'banking', saved: 'Transfer saved in Banking', pick: 'account' },
   'borrow-new': { label: 'Borrow (New)', dir: 'in', page: 'borrow-lend', saved: 'Borrowing saved in Borrow & Lend', party: 'party', extra: 'months' },
-  'lend-back': { label: 'Lend Recovery', dir: 'in', page: 'borrow-lend', saved: 'Recovery saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'lend-back': { label: 'Lend Recovery', dir: 'in', page: 'borrow-lend', saved: 'Recovery saved in Borrow & Lend', pick: 'facility' },
   'employee-back': { label: 'Employee Loan Recovery', dir: 'in', page: 'employee-loans', saved: 'Recovery saved in Employee Loans', pick: 'loan' },
   'inter-new-in': { label: 'Inter-Company Received', dir: 'in', page: 'borrow-lend', saved: 'Inter-company entry saved in Borrow & Lend', pick: 'other-company', extra: 'months' },
-  'inter-repay-in': { label: 'Inter-Company Recovery', dir: 'in', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'inter-repay-in': { label: 'Inter-Company Recovery', dir: 'in', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility' },
 };
 export const KIND_LIST = Object.keys(KINDS) as BankKind[];
 export const startChoice = (kind: BankKind): BankChoice => ({ kind, party: '', target: '', extra: '', invoiceId: '' });
 export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.trim() : c.target);
-export const facilityLeft = (f: BorrowLendFacility) => round2(f.principalAmount - f.settledAmount);
 
 type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies'>;
 /** What the second box offers for a kind that points at an existing record of the account's company. `name` is what to look for in a narration; `keep` is the record already chosen. */
@@ -65,7 +65,7 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = '
         return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };
       });
   if (pick === 'partner') return s.partners.map((p) => ({ id: p.id, label: p.name, name: p.name }));
-  if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active' && own(l)).map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(round2(l.principalAmount - l.recoveredAmount))})`, name: l.employeeName, left: round2(l.principalAmount - l.recoveredAmount) }));
+  if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active' && own(l)).map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(loanLeft(l))})`, name: l.employeeName, left: loanLeft(l) }));
   if (pick === 'facility')
     return s.facilities
       .filter(
@@ -73,7 +73,7 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = '
           f.status === 'Active' &&
           (kind === 'borrow-repay' ? f.nature === 'Borrowing' && own(f) : kind === 'lend-back' ? f.nature === 'Lending' && own(f) : f.nature === 'Inter-Company' && (kind === 'inter-repay-out' ? f.toCompanyId : f.companyId) === companyId)
       )
-      .map((f) => ({ id: f.id, label: `${f.partyName} — ${f.code} (${money(facilityLeft(f))})`, name: f.partyName, left: facilityLeft(f) }));
+      .map((f) => ({ id: f.id, label: `${f.partyName} — ${f.code} (${money(loanLeft(f))})`, name: f.partyName, left: loanLeft(f) }));
   return [];
 }
 

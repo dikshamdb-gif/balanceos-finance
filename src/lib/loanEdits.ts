@@ -2,14 +2,15 @@
 import type { AppState, BorrowLendFacility, EmployeeLoan, Transaction } from '../types/finance';
 import { formatINR } from '../utils/format';
 import { addMonths, round2 } from './ledger';
+import { loanInterest, loanPaid } from './loanMath';
 
 export type FacilityPatch = Pick<
   BorrowLendFacility,
-  'partyName' | 'contactPhone' | 'accountId' | 'toAccountId' | 'principalAmount' | 'interestRate' | 'tenureMonths' | 'installmentAmount' | 'dueDay' | 'disbursementDate' | 'maturityDate' | 'utr' | 'purpose'
+  'partyName' | 'contactPhone' | 'accountId' | 'toAccountId' | 'principalAmount' | 'interestRate' | 'interestAmount' | 'tenureMonths' | 'installmentAmount' | 'dueDay' | 'disbursementDate' | 'maturityDate' | 'utr' | 'purpose'
 >;
 export type LoanPatch = Pick<
   EmployeeLoan,
-  'employeeName' | 'principalAmount' | 'openingRecovered' | 'interestRate' | 'tenureMonths' | 'installmentAmount' | 'recoveryMode' | 'disbursementAccountId' | 'disbursementDate' | 'expectedClosureDate' | 'purpose'
+  'employeeName' | 'principalAmount' | 'openingRecovered' | 'interestRate' | 'interestAmount' | 'tenureMonths' | 'installmentAmount' | 'recoveryMode' | 'disbursementAccountId' | 'disbursementDate' | 'expectedClosureDate' | 'purpose'
 >;
 
 const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
@@ -35,7 +36,8 @@ export function editFacility(s: AppState, id: string, p: FacilityPatch, folderId
   const acc = s.accounts.find((a) => a.id === p.accountId);
   if (!acc) return 'Choose an account';
   if (inter && (!p.toAccountId || p.toAccountId === p.accountId)) return 'Choose two different accounts';
-  if (principalAmount < f.settledAmount) return `${f.code} already has ${formatINR(f.settledAmount)} settled, so the amount can not be less`;
+  if ((p.interestAmount || 0) < 0) return 'Interest can not be negative';
+  if (round2(principalAmount + loanInterest({ ...f, interestAmount: p.interestAmount })) < loanPaid(f)) return `${f.code} already has ${formatINR(loanPaid(f))} settled, so the total can not be less`;
   const mine = s.transactions.filter((t) => t.facilityId === id);
   const opener = openerOf(mine, id);
   // Only the change goes on the first entry: a record can hold money given in several parts.
@@ -80,9 +82,10 @@ export function editLoan(s: AppState, id: string, p: LoanPatch, folderId?: strin
   if (!isDate(p.disbursementDate)) return 'Enter a date';
   const acc = s.accounts.find((a) => a.id === p.disbursementAccountId);
   if (opened && !acc) return 'Choose the account the loan is paid from';
-  if (openingRecovered < 0) return 'Outstanding amount is more than the loan';
+  if (openingRecovered < 0) return 'Recovered amount can not be negative';
   const recovered = round2(l.recoveredAmount - l.openingRecovered + openingRecovered);
-  if (principalAmount < recovered) return `${l.code} has ${formatINR(recovered)} recovered, so the loan can not be less`;
+  if ((p.interestAmount || 0) < 0) return 'Interest can not be negative';
+  if (round2(principalAmount + (p.interestAmount || 0)) < recovered) return `${l.code} has ${formatINR(recovered)} recovered, so the total can not be less`;
   const first = firstLater(mine.filter((t) => t.loanAction !== 'disburse'));
   if (first && p.disbursementDate > first) return `${l.code} already has a recovery on ${shown(first)}, so it can not start later`;
   const employeeName = p.employeeName.trim();

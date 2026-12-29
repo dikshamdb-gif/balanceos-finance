@@ -122,7 +122,7 @@ export interface Transaction {
   facilityId?: string;
   facilityEventId?: string;
   facilityAction?: 'create' | 'event';
-  /** Part of amount that is interest rather than principal (Borrow / Lend / Inter-Company). */
+  /** Part of amount that is interest rather than principal (loans of any kind). Worked out by derive() when the loan has an agreed interest. */
   interestComponent?: number;
   partnerId?: string;
   withdrawalId?: string;
@@ -215,7 +215,9 @@ export interface BorrowLendFacility {
   accountId: string;
   toAccountId?: string;
   principalAmount: number;
-  settledAmount: number; // derived
+  settledAmount: number; // derived: principal only
+  /** All the interest agreed for this loan. Unset on older records, where interest was entered with each payment. */
+  interestAmount?: number;
   interestRate: number;
   tenureMonths: number;
   installmentAmount: number;
@@ -250,6 +252,8 @@ export interface EmployeeLoan {
   /** Recovered before the loan was entered here. */
   openingRecovered: number;
   recoveredAmount: number; // derived
+  /** All the interest agreed for this loan. */
+  interestAmount?: number;
   interestRate: number;
   tenureMonths: number;
   installmentAmount: number;

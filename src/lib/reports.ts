@@ -44,12 +44,18 @@ export function profitAndLoss(s: AppState, companyId: string, period: string, st
   const expense = new Map<string, number>();
   const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) || 0) + v);
   for (const t of s.transactions) {
+    // Between own companies interest is income for one and a cost for the other; for the group it cancels out.
+    if (t.type === 'Inter-Company' && t.interestComponent && companyId !== 'all' && inPeriod(t.date, period, start)) {
+      const f = s.facilities.find((x) => x.id === t.facilityId);
+      if (f?.companyId === companyId) add(income, 'Interest received', t.interestComponent);
+      else if (f?.toCompanyId === companyId) add(expense, 'Interest paid', t.interestComponent);
+    }
     if ((companyId !== 'all' && t.companyId !== companyId) || !inPeriod(t.date, period, start)) continue;
     const label = t.incomplete ? 'Not categorized' : s.folders.find((f) => f.id === t.folderId)?.name || 'Other';
     if (t.type === 'Income') add(income, label, grossOf(t) - (t.gstAmount || 0));
     else if (t.type === 'Expense') add(expense, label, grossOf(t) - (t.gstAmount || 0));
     else if (t.interestComponent && t.type === 'Borrow') add(expense, 'Interest paid', t.interestComponent);
-    else if (t.interestComponent && t.type === 'Lend') add(income, 'Interest received', t.interestComponent);
+    else if (t.interestComponent && (t.type === 'Lend' || t.type === 'Employee Loan')) add(income, 'Interest received', t.interestComponent);
   }
   const list = (m: Map<string, number>) => [...m].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
   const total = (m: Map<string, number>) => [...m.values()].reduce((n, v) => n + v, 0);

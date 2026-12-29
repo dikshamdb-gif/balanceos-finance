@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
 import { isOffered } from '../../lib/features';
+import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
@@ -109,7 +110,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const was = kindOf(t);
   /** The loan or partner this entry is booked against can be corrected without changing the type. */
   const relink = ['borrow-repay', 'lend-back', 'employee-back', 'withdraw'].includes(was);
-  const first: BankChoice = { ...startChoice(was), target: relink ? t.facilityId || t.loanId || t.partnerId || '' : '', extra: relink ? String(t.interestComponent || '') : '' };
+  const first: BankChoice = { ...startChoice(was), target: relink ? t.facilityId || t.loanId || t.partnerId || '' : '', extra: '' };
   const [c, setC] = useState(first);
   const moved = c.kind !== was;
   const changed = moved || c.target !== first.target || c.extra !== first.extra;
@@ -190,9 +191,9 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             </select>
           </Field>
         )}
-        {(k.extra === 'interest' || (moved && k.extra === 'months')) && (
+        {moved && k.extra === 'months' && (
           <div className="min-w-0 space-y-1.5">
-            <p className="text-[12px] font-medium">{k.extra === 'interest' ? 'Interest Part (₹)' : 'Tenure (Months)'}</p>
+            <p className="text-[12px] font-medium">Tenure (Months)</p>
             <ExtraCell {...cat} />
           </div>
         )}
@@ -250,10 +251,10 @@ function linkedRecord(s: AppState, t: Transaction): { page: RecordPage; id: stri
   const f = s.facilities.find((x) => x.id === t.facilityId);
   if (f) {
     const inter = f.nature === 'Inter-Company';
-    return { page: 'borrow-lend', id: f.id, code: f.code, title: `Linked ${inter ? 'Inter-Company Record' : f.nature}`, status: f.status, facts: [[inter ? 'Companies' : f.nature === 'Borrowing' ? 'Lender' : 'Borrower', f.partyName], ['Maturity Date', formatDisplayDate(f.maturityDate)], ['Principal', formatINR(f.principalAmount)], [f.nature === 'Lending' ? 'Recovered' : 'Settled', formatINR(f.settledAmount)], ['Remaining', formatINR(Math.max(0, f.principalAmount - f.settledAmount))]] };
+    return { page: 'borrow-lend', id: f.id, code: f.code, title: `Linked ${inter ? 'Inter-Company Record' : f.nature}`, status: f.status, facts: [[inter ? 'Companies' : f.nature === 'Borrowing' ? 'Lender' : 'Borrower', f.partyName], ['Maturity Date', formatDisplayDate(f.maturityDate)], ['Principal', formatINR(f.principalAmount)], ['Interest', formatINR(loanInterest(f))], [f.nature === 'Lending' ? 'Recovered' : 'Settled', formatINR(loanPaid(f))], ['Remaining', formatINR(loanLeft(f))]] };
   }
   const l = s.employeeLoans.find((x) => x.id === t.loanId);
-  if (l) return { page: 'employee-loans', id: l.id, code: l.code, title: 'Linked Employee Loan', status: l.status, facts: [['Employee', l.employeeName], ['Closure', formatDisplayDate(l.expectedClosureDate)], ['Loan Amount', formatINR(l.principalAmount)], ['Recovered', formatINR(l.recoveredAmount)], ['Remaining', formatINR(Math.max(0, l.principalAmount - l.recoveredAmount))]] };
+  if (l) return { page: 'employee-loans', id: l.id, code: l.code, title: 'Linked Employee Loan', status: l.status, facts: [['Employee', l.employeeName], ['Closure', formatDisplayDate(l.expectedClosureDate)], ['Loan Amount', formatINR(l.principalAmount)], ['Interest', formatINR(loanInterest(l))], ['Recovered', formatINR(l.recoveredAmount)], ['Remaining', formatINR(loanLeft(l))]] };
   const w = s.withdrawals.find((x) => x.id === t.withdrawalId);
   const p = w && s.partners.find((x) => x.id === w.partnerId);
   if (w && p) {
@@ -289,11 +290,11 @@ const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () =>
     ...(t.channel ? ([['Recovery Channel', t.channel]] as Array<[string, string]>) : []),
     ['UTR / Bank Ref', t.utr],
     ...(folder ? ([['Folder', <RefLink key="f" open={() => onOpenRecord('folders', folder.id)}>{folder.name}</RefLink>]] as Array<[string, React.ReactNode]>) : []),
-    ...(loan ? ([['Remaining Balance', formatINR(loan.principalAmount - loan.recoveredAmount)]] as Array<[string, string]>) : []),
+    ...(loan ? ([['Remaining Balance', formatINR(loanLeft(loan))]] as Array<[string, string]>) : []),
     ...(fac
       ? ([
           ['Due Date', formatDisplayDate(fac.maturityDate)],
-          [fac.nature === 'Lending' ? 'Pending Recovery' : 'Outstanding', formatINR(fac.principalAmount - fac.settledAmount)],
+          [fac.nature === 'Lending' ? 'Pending Recovery' : 'Outstanding', formatINR(loanLeft(fac))],
         ] as Array<[string, string]>)
       : []),
     ...(t.exchangeRate && t.foreignAmount ? ([['Foreign Amount', `${formatUSD(t.foreignAmount)} at ₹${t.exchangeRate}`]] as Array<[string, string]>) : []),
@@ -616,7 +617,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
 
         {tab === 'incomplete' ? (
           <>
-            <Table heads={['Date & Txn ID', 'Type', 'Party / Category', 'GST / Interest', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
+            <Table heads={['Date & Txn ID', 'Type', 'Party / Category', 'GST / Months', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
               {shown.map((t) => (
                 <FinishRow key={t.id} t={t} />
               ))}
