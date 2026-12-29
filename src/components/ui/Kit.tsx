@@ -528,6 +528,13 @@ export const UnderTabs: React.FC<{ options: Array<{ id: string; label: React.Rea
     ))}
   </div>
 );
+/** Colour for how much of a limit is used: green below half, amber from 50%, red from 80%. */
+export const usageTone = (pct: number) =>
+  pct >= 80
+    ? { bar: '#dc2626', text: 'text-[#b91c1c]', box: 'border-[#fecaca] bg-[#fef2f2]', hover: 'hover:bg-[#fee2e2]' }
+    : pct >= 50
+      ? { bar: '#d97706', text: 'text-[#b45309]', box: 'border-[#fde68a] bg-[#fffbeb]', hover: 'hover:bg-[#fef3c7]' }
+      : { bar: '#16a34a', text: 'text-[#15803d]', box: 'border-[#bbf7d0] bg-[#f0fdf4]', hover: 'hover:bg-[#dcfce7]' };
 export const Bar: React.FC<{ pct: number; color?: string; track?: string }> = ({ pct, color = '#0b63e5', track = '#f1f5f9' }) => (
   <div className="h-[8px] overflow-hidden rounded-full" style={{ background: track }}>
     <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, pct))}%`, background: color }} />

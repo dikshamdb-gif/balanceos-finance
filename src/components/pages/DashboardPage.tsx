@@ -6,7 +6,7 @@ import { receivables as openInvoices, taxEntries } from '../../lib/reports';
 import type { PageId } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { Icon } from '../ui/Icon';
-import { Bar, Table, accountTail, card, linkBtn, usePeriods } from '../ui/Kit';
+import { Bar, Table, accountTail, card, linkBtn, usageTone, usePeriods } from '../ui/Kit';
 import { Amount } from './TransactionsPage';
 
 interface DashboardPageProps {
@@ -429,15 +429,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
             <Widget title="Partner Withdrawals" link="View All →" onLink={go('withdrawals')}>
               <div className="space-y-1.5">
                 {partnerRows.slice(0, 3).map((p) => (
-                  <div key={p.id} className="rounded-[8px] border border-[#004cb633] bg-[#f3f6ff] px-2 py-1.5">
+                  <div key={p.id} className={`rounded-[8px] border px-2 py-1.5 ${usageTone(p.pct).box}`}>
                     <p className="flex justify-between gap-2 text-[12px] font-medium leading-[16px]">
                       <span className="truncate">
                         {p.name} <span className="text-[11px] text-[#004cb6]">({p.email.toLowerCase() === state.currentUser.email.toLowerCase() ? 'You' : 'Partner'})</span>
                       </span>
-                      <span className="shrink-0">{formatINR(p.drawn)}</span>
+                      <span className={`shrink-0 ${usageTone(p.pct).text}`}>{formatINR(p.drawn)}</span>
                     </p>
                     <div className="my-1.5 h-1.5 overflow-hidden rounded-full bg-white">
-                      <div className="h-full rounded-full bg-[#0b63e5]" style={{ width: `${Math.min(100, p.pct)}%` }} />
+                      <div className="h-full rounded-full" style={{ width: `${Math.min(100, p.pct)}%`, background: usageTone(p.pct).bar }} />
                     </div>
                     <p className="text-[10px] text-[#475569]">
                       {p.pct}% of {formatINR(p.cap)} monthly limit

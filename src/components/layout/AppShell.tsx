@@ -4,7 +4,7 @@ import { PAGE_PERMISSION, invoiceDue, useFinance } from '../../context/FinanceCo
 import type { PageId } from '../../types/finance';
 import { currentMonthISO, formatINR, formatMoney, timeAgo } from '../../utils/format';
 import { Icon } from '../ui/Icon';
-import { linkBtn } from '../ui/Kit';
+import { linkBtn, usageTone } from '../ui/Kit';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -188,10 +188,10 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
             {allowed('withdrawals') && (
               <div className="hidden gap-2 xl:flex">
                 {partners.map((p) => (
-                  <button key={p.id} type="button" onClick={() => go('withdrawals')} className="h-10 w-[136px] rounded-[8px] border border-[#004cb633] bg-[#e0e7ff66] px-[6px] text-left hover:bg-[#e0e7ff]">
+                  <button key={p.id} type="button" onClick={() => go('withdrawals')} className={`h-10 w-[136px] rounded-[8px] border px-[6px] text-left ${usageTone(p.pct).box} ${usageTone(p.pct).hover}`}>
                     <span className="flex justify-between gap-2 text-[10px] font-medium leading-[14px]">
                       <span className="truncate">{p.name}</span>
-                      <span className="shrink-0">{formatINR(p.drawn)}</span>
+                      <span className={`shrink-0 ${usageTone(p.pct).text}`}>{formatINR(p.drawn)}</span>
                     </span>
                     <span className="block text-[8px] leading-[13px] text-[#475569]">
                       {p.pct}% of {formatINR(p.cap)} monthly limit

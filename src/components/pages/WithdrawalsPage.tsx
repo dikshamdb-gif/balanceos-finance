@@ -6,7 +6,7 @@ import type { PartnerProfile } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR } from '../../utils/format';
 import { WithdrawForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, usePeriods } from '../ui/Kit';
+import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, usageTone, useConfirm, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = ({ partner, onDone }) => {
@@ -78,7 +78,7 @@ export const WithdrawalsPage: React.FC = () => {
       (!q || `${nameOf(w.partnerId)} ${w.utr} ${w.remarks} ${w.withdrawalType}`.toLowerCase().includes(q))
   );
   const open = cards.find((c) => c.p.id === openId);
-  const tag = (pct: number) => (pct > 100 ? <Badge label="Over limit" tone="red" /> : pct >= 80 ? <Badge label={pct === 100 ? 'At limit' : 'Near limit'} tone="amber" /> : <Badge label="Active" tone="green" />);
+  const tag = (pct: number) => (pct > 100 ? <Badge label="Over limit" tone="red" /> : pct >= 80 ? <Badge label={pct === 100 ? 'At limit' : 'Near limit'} tone="red" /> : <Badge label="Active" tone="green" />);
   const table = (
     <Table
       className={card}
@@ -160,16 +160,16 @@ export const WithdrawalsPage: React.FC = () => {
         <Strip
           items={[
             { label: 'Monthly Limit', value: formatINR(open.limit) },
-            { label: 'Total Withdrawn', note: 'This month', value: formatINR(open.drawn), color: 'text-[#b45309]' },
-            { label: 'Remaining Drawing Limit', value: formatINR(open.left), color: 'text-[#15803d]' },
+            { label: 'Total Withdrawn', note: 'This month', value: formatINR(open.drawn), color: usageTone(open.pct).text },
+            { label: 'Remaining Drawing Limit', value: formatINR(open.left), color: usageTone(open.pct).text },
           ]}
         />
         <div className={`${card} p-4`}>
           <div className="mb-2 flex justify-between text-[13px] font-medium">
             <span>Monthly Drawing Limit Used</span>
-            <span>{open.pct}%</span>
+            <span className={usageTone(open.pct).text}>{open.pct}%</span>
           </div>
-          <Bar pct={open.pct} color={open.pct >= 80 ? '#b45309' : undefined} />
+          <Bar pct={open.pct} color={usageTone(open.pct).bar} />
         </div>
         {table}
         {modals}
@@ -211,14 +211,14 @@ export const WithdrawalsPage: React.FC = () => {
                 </span>
                 <span>
                   <span className="block text-[#475569]">Remaining Limit</span>
-                  <span className="mt-1 block text-[14px] font-semibold text-[#15803d]">{formatINR(left)}</span>
+                  <span className={`mt-1 block text-[14px] font-semibold ${usageTone(pct).text}`}>{formatINR(left)}</span>
                 </span>
               </span>
               <span className="mb-1.5 mt-3 flex justify-between text-[12px] text-[#475569]">
                 <span>Withdrawn: {formatINR(drawn)}</span>
-                <span>{pct}%</span>
+                <span className={`font-semibold ${usageTone(pct).text}`}>{pct}%</span>
               </span>
-              <Bar pct={pct} color={pct >= 80 ? '#b45309' : undefined} />
+              <Bar pct={pct} color={usageTone(pct).bar} />
             </button>
           ))}
         </div>
