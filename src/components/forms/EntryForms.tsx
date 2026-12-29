@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
-import { gstInside, round2 } from '../../lib/ledger';
+import { bankAfterTds, gstInside, round2 } from '../../lib/ledger';
 import { formatINR, formatMoney, todayISO } from '../../utils/format';
 import { Icon } from '../ui/Icon';
-import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, Section, linkBtn, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, OverInvoice, Section, linkBtn, type Attachment } from '../ui/Kit';
 import { BalancePreview, CompanyOptions, useStartAccount, useStartCompany, useAccountFor, type FormProps } from './Forms';
 
 const num = (s: string) => Number(s) || 0;
@@ -263,6 +263,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const usd = f.currency === 'USD';
   const inv = state.invoices.find((i) => i.id === f.invoice && i.status !== 'Paid');
+  const due = inv ? round2(inv.totalAmount - inv.paidAmount) : 0;
   const cash = round2(num(f.amount) * (usd ? num(f.rate) : 1));
   const open = state.invoices.filter((i) => i.status !== 'Paid' && (state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId));
   return (
@@ -340,7 +341,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
             </>
           ) : (
             <Field label="Net Received in Bank (₹)">
-              <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+              <input type="number" min={inv && num(f.tds) > 0 ? 0 : 0.01} step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
             </Field>
           )}
           <Field label="UTR / Reference No.">
@@ -348,13 +349,18 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
           </Field>
           {!usd && (
             <Field label="TDS Withheld by Client (₹)">
-              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
+              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv ? { amount: String(bankAfterTds(due, num(f.amount), num(f.tds), num(e.target.value))) } : {}) })} />
             </Field>
           )}
           {!usd && !inv && (
             <Field label={`Inclusive GST (%)${num(f.gst) && cash ? ` — ${formatINR(gstInside(cash + num(f.tds), num(f.gst)))}` : ''}`}>
               <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
             </Field>
+          )}
+          {inv && !usd && (
+            <div className="empty:hidden sm:col-span-2">
+              <OverInvoice due={due} bank={num(f.amount)} tds={num(f.tds)} onFix={(n) => set({ amount: String(n) })} />
+            </div>
           )}
           <Field label="Remarks" className="sm:col-span-2">
             <textarea rows={3} placeholder="Remarks here..." value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />

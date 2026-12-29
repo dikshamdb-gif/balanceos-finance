@@ -2,14 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, Download, Plus, Printer, Settings, X } from 'lucide-react';
 import { invoiceDue, useFinance, type InvoiceDraft } from '../../context/FinanceContext';
 import { invoiceHtml, printInvoice } from '../../lib/invoiceDoc';
-import { GSTIN_RE, gstSplit, inPeriod, round2 } from '../../lib/ledger';
+import { bankAfterTds, GSTIN_RE, gstSplit, inPeriod, round2 } from '../../lib/ledger';
 import { saveFile } from '../../lib/platform';
 import type { Invoice, InvoicePaymentLink } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMoney, todayISO, uid } from '../../utils/format';
 import { useStartAccount, useStartCompany } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const addDays = (iso: string, n: number) => {
@@ -360,12 +360,14 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
   // The first payment normally carries the whole TDS.
   const seed = (i?: Invoice) => {
     const tds = i && i.currency === 'INR' && !i.paidAmount ? i.tdsAmount : 0;
-    return { id: i?.id || '', tds: String(tds), amount: i ? String(round2(invoiceDue(i) - tds)) : '', account: state.accounts.find((a) => !a.archived && a.type === 'Bank' && a.companyId === i?.companyId)?.id || start };
+    return { id: i?.id || '', tds: tds ? String(tds) : '', amount: i ? String(round2(invoiceDue(i) - tds)) : '', account: state.accounts.find((a) => !a.archived && a.type === 'Bank' && a.companyId === i?.companyId)?.id || start };
   };
   const [f, setF] = useState({ ...seed(invoice), rate: String(state.organization.usdInrRate), date: todayISO(), utr: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const inv = state.invoices.find((i) => i.id === f.id);
   const usd = inv?.currency === 'USD';
+  const due = inv ? invoiceDue(inv) : 0;
+  const tds = usd ? 0 : Number(f.tds) || 0;
   const cash = round2((Number(f.amount) || 0) * (usd ? Number(f.rate) || 0 : 1));
   if (!invoice && !open.length) return <p className="py-6 text-center text-[13px] text-[#64748b]">Every invoice is paid.</p>;
   return (
@@ -373,7 +375,7 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        if (recordInvoicePayment({ invoiceId: f.id, receivedAmount: Number(f.amount) || 0, exchangeRate: Number(f.rate) || 0, tdsWithheld: usd ? 0 : Number(f.tds) || 0, accountId: f.account, date: f.date, utr: f.utr })) onDone();
+        if (recordInvoicePayment({ invoiceId: f.id, receivedAmount: Number(f.amount) || 0, exchangeRate: Number(f.rate) || 0, tdsWithheld: tds, accountId: f.account, date: f.date, utr: f.utr })) onDone();
       }}
     >
       {!invoice && (
@@ -402,7 +404,7 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       )}
       <div className="grid grid-cols-2 gap-4">
         <Field label={`Received Payment (${usd ? '$' : '₹'})`}>
-          <input type="number" min="0.01" step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+          <input type="number" min={tds > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
         {usd ? (
           <Field label="Exchange Rate (₹ for $1)">
@@ -410,10 +412,11 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
           </Field>
         ) : (
           <Field label="TDS Withheld by Client (If Any)">
-            <input type="number" min="0" step="0.01" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
+            <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, tds, Number(e.target.value) || 0)) } : {}) })} />
           </Field>
         )}
       </div>
+      {inv && !usd && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={tds} onFix={(n) => set({ amount: String(n) })} />}
       <Field label="Receiving Account">
         <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
           <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
@@ -433,14 +436,20 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
             <span className="text-[#475569]">Net Received in Bank</span>
             <span className="font-semibold">{formatINR(cash)}</span>
           </p>
+          {tds > 0 && (
+            <p className="flex justify-between">
+              <span className="text-[#475569]">TDS Withheld by Client</span>
+              <span className="font-semibold">{formatINR(tds)}</span>
+            </p>
+          )}
           <p className="flex justify-between">
             <span className="text-[#475569]">Balance after this payment</span>
-            <span className="font-semibold">{formatMoney(Math.max(0, round2(invoiceDue(inv) - (Number(f.amount) || 0) - (usd ? 0 : Number(f.tds) || 0))), inv.currency)}</span>
+            <span className="font-semibold">{formatMoney(Math.max(0, round2(due - (Number(f.amount) || 0) - tds)), inv.currency)}</span>
           </p>
         </div>
       )}
       <button type="submit" className={`${primaryBtn} !h-[38px] w-full`}>
-        Record {formatINR(cash)} Payment
+        {!cash && tds > 0 ? `Record ${formatINR(tds)} TDS` : `Record ${formatINR(cash)} Payment`}
       </button>
     </form>
   );
@@ -514,6 +523,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
   const inv = view && 'id' in view ? state.invoices.find((i) => i.id === view.id) : undefined;
   const company = state.companies.find((c) => c.id === inv?.companyId);
   const payments = inv ? state.transactions.filter((t) => t.invoiceId === inv.id) : [];
+  const tdsOf = (id: string) => state.transactions.reduce((n, t) => (t.invoiceId === id ? n + (t.tdsAmount || 0) : n), 0);
   const close = () => setView(null);
   const back = () => setView(inv ? { kind: 'detail', id: inv.id } : null);
   const paged = usePaged(rows, 10, [search, status, period, state.selectedCompanyId].join('|'));
@@ -619,7 +629,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
               ]}
               total={m(inv.totalAmount)}
             />
-            <Facts cols="grid-cols-2" items={[['Received', m(inv.paidAmount)], ['Due', m(invoiceDue(inv))]]} />
+            <Facts cols="grid-cols-2" items={[...((tdsOf(inv.id) ? [['Received in Bank', m(round2(inv.paidAmount - tdsOf(inv.id)))], ['TDS by Client', m(tdsOf(inv.id))]] : [['Received', m(inv.paidAmount)]]) as Array<[string, string]>), ['Due', m(invoiceDue(inv))]]} />
           </aside>
         </div>
         {payModal}
@@ -673,6 +683,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
               <td className="whitespace-nowrap">
                 <p className="font-medium">{formatMoney(i.totalAmount, i.currency)}</p>
                 <p className={`mt-1 ${invoiceDue(i) ? 'text-[#b91c1c]' : 'text-[#15803d]'}`}>{invoiceDue(i) ? `Due ${formatMoney(invoiceDue(i), i.currency)}` : 'Fully paid'}</p>
+                {tdsOf(i.id) > 0 && <p className="mt-1 text-[#475569]">TDS by client {formatINR(tdsOf(i.id))}</p>}
               </td>
               <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
                 {i.status !== 'Paid' && (

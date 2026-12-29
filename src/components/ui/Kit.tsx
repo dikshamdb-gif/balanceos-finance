@@ -27,6 +27,26 @@ export const Field: React.FC<{ label: string; hint?: string; className?: string;
   );
 };
 
+/** Shown when bank amount + TDS is more than the invoice still needs, with the amount that fits. */
+export const OverInvoice: React.FC<{ due: number; bank: number; tds: number; onFix: (bank: number) => void }> = ({ due, bank, tds, onFix }) => {
+  if (bank + tds <= due + 0.5) return null;
+  const fits = Math.round((due - tds) * 100) / 100;
+  return (
+    <p role="alert" className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12px] text-[#b91c1c]">
+      {fits < 0 ? (
+        `TDS is more than the ${formatINR(due)} due.`
+      ) : (
+        <>
+          {tds > 0 ? `${formatINR(bank)} + ${formatINR(tds)} TDS` : formatINR(bank)} is more than the {formatINR(due)} due.{' '}
+          <button type="button" className="font-semibold underline" onClick={() => onFix(fits)}>
+            Use {formatINR(fits)}
+          </button>
+        </>
+      )}
+    </p>
+  );
+};
+
 export const EmptyState: React.FC<{ title: string; text?: string; action?: { label: string; onClick: () => void } }> = ({ title, text, action }) => (
   <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
     <p className="text-[15px] font-semibold text-[#0f172a]">{title}</p>

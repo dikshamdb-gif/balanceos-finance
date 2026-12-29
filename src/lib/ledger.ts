@@ -62,6 +62,15 @@ export function settledByTxn(inv: Pick<Invoice, 'currency'>, t: Transaction): nu
   return t.amount + (t.tdsAmount || 0);
 }
 
+/**
+ * The bank amount after the TDS on a receipt is changed. A receipt that cleared the invoice still clears it:
+ * more TDS means less in the bank. A part payment stays as typed while it fits.
+ */
+export function bankAfterTds(due: number, bank: number, oldTds: number, newTds: number): number {
+  const rest = Math.max(0, round2(due - newTds));
+  return bank + oldTds >= due - 0.5 ? rest : Math.min(bank, rest);
+}
+
 export function invoiceStatus(total: number, paid: number, dueDate: string, today = todayISO()): InvoiceStatus {
   if (paid >= total - 0.005) return 'Paid';
   if (dueDate < today) return 'Overdue';

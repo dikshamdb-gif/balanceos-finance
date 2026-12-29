@@ -377,7 +377,7 @@ function overpays(s: AppState, invoiceId: string, t: Pick<Transaction, 'amount' 
   const already = s.transactions.filter((x) => x.type === 'Income' && x.invoiceId === invoiceId && x.id !== ignoreTxnId).reduce((n, x) => n + settledByTxn(inv, x), 0);
   const due = round2(inv.totalAmount - already);
   const settles = settledByTxn(inv, t as Transaction);
-  if (settles > due + 0.5) return `${inv.invoiceNo} has only ${formatMoney(Math.max(0, due), inv.currency)} left to receive. Record the extra as a separate receipt.`;
+  if (settles > due + 0.5) return `${inv.invoiceNo} has only ${formatMoney(Math.max(0, due), inv.currency)} left to receive${t.tdsAmount ? `, but ${formatINR(t.amount)} + ${formatINR(t.tdsAmount)} TDS comes to more. Lower the received amount` : '. Record the extra as a separate receipt'}.`;
   return null;
 }
 
@@ -782,7 +782,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!s.accounts.some((a) => a.id === input.accountId)) return 'Choose the account the money came into';
     if (!input.client.trim()) return 'Enter who paid';
     if (!isDate(input.date)) return 'Enter a date';
-    if (!(input.receivedAmount > 0)) return 'Enter an amount above zero';
+    // A client may send the TDS details after paying: then only the TDS is left to record.
+    const tdsOnly = Boolean(inv) && input.receivedAmount === 0 && (input.tdsWithheld || 0) > 0;
+    if (!(input.receivedAmount > 0) && !tdsOnly) return 'Enter an amount above zero';
     if (inv && inv.currency !== input.currency) return `${inv.invoiceNo} is in ${inv.currency}. Choose the same currency.`;
     const usd = input.currency === 'USD';
     const rate = usd ? input.exchangeRate || 0 : 1;
@@ -797,7 +799,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       companyId: inv?.companyId || input.companyId,
       type: 'Income',
       party: input.client.trim(),
-      remarks: input.remarks.trim() || (inv ? `Payment against ${inv.invoiceNo}` : `Received from ${input.client.trim()}`),
+      remarks: input.remarks.trim() || (inv ? `${tdsOnly ? 'TDS withheld' : 'Payment'} against ${inv.invoiceNo}` : `Received from ${input.client.trim()}`),
       accountId: input.accountId,
       amount,
       currency: input.currency,
@@ -877,7 +879,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const t = s.transactions.find((x) => x.id === id);
       if (!t) return 'That entry no longer exists';
       if (!isDate(p.date)) return 'Enter a date';
-      if (!(p.amount > 0)) return 'Enter an amount above zero';
+      if (!(p.amount > 0) && !(p.amount === 0 && t.type === 'Income' && t.invoiceId && p.tdsAmount > 0)) return 'Enter an amount above zero';
       if (!p.party.trim()) return 'Enter the party name';
       const plain = t.type === 'Income' || t.type === 'Expense';
       const twoLegs = t.type === 'Transfer' || t.type === 'Inter-Company';

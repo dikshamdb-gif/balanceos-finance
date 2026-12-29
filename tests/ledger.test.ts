@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE } from '../src/data/seedData';
-import { addMonths, derive, gstInside, gstSplit } from '../src/lib/ledger';
+import { addMonths, bankAfterTds, derive, gstInside, gstSplit } from '../src/lib/ledger';
 import { cashFlow, profitAndLoss, taxEntries } from '../src/lib/reports';
 import { detectColumns, importKey, parseDelimited, readRows } from '../src/lib/statement';
 
@@ -64,5 +64,25 @@ describe('reports', () => {
     const p = profitAndLoss(INITIAL_STATE, 'all', 'all', 4);
     expect(p.profit).toBeCloseTo(p.totalIncome - p.totalExpense, 2);
     expect(p.totalIncome).toBeGreaterThan(0);
+  });
+});
+
+describe('TDS on an invoice receipt', () => {
+  it('comes out of a full payment, also while it is typed', () => {
+    let bank = 118000;
+    let tds = 0;
+    for (const typed of [1, 10, 100, 1000, 10000]) {
+      bank = bankAfterTds(118000, bank, tds, typed);
+      tds = typed;
+    }
+    expect(bank).toBe(108000);
+    expect(bankAfterTds(118000, bank, tds, 0)).toBe(118000);
+  });
+  it('leaves a part payment alone, and never settles more than is due', () => {
+    expect(bankAfterTds(118000, 50000, 0, 10000)).toBe(50000);
+    expect(bankAfterTds(118000, 110000, 0, 10000)).toBe(108000);
+  });
+  it('leaves nothing for the bank when only the TDS is still open', () => {
+    expect(bankAfterTds(10000, 10000, 0, 10000)).toBe(0);
   });
 });

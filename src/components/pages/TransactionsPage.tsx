@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { inPeriod } from '../../lib/ledger';
+import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import type { BorrowLendNature, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm, PartyList } from '../forms/EntryForms';
@@ -9,7 +9,7 @@ import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, Transf
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 export type EntryFormMode = 'expense' | 'income' | 'transfer' | 'employee-loan' | 'withdraw' | 'borrow' | 'lend' | 'inter-company';
@@ -96,7 +96,10 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
 };
 
 const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone }) => {
-  const { updateTransaction } = useFinance();
+  const { state, updateTransaction } = useFinance();
+  const inv = t.type === 'Income' && t.currency !== 'USD' ? state.invoices.find((i) => i.id === t.invoiceId) : undefined;
+  // What the invoice needs without this receipt.
+  const due = inv ? round2(inv.totalAmount - inv.paidAmount + t.amount + (t.tdsAmount || 0)) : 0;
   const plain = t.type === 'Income' || t.type === 'Expense';
   const two = t.type === 'Transfer' || t.type === 'Inter-Company';
   const [f, setF] = useState({ date: t.date, party: t.party, account: t.accountId, to: t.toAccountId || '', amount: String(t.amount), gst: String((t.gstInclusive && t.gstRate) || ''), tds: String(t.tdsAmount || ''), utr: t.utr || '', remarks: t.remarks });
@@ -120,7 +123,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           <input required list="edit-parties" readOnly={!plain} value={f.party} onChange={(e) => set({ party: e.target.value })} />
         </Field>
         <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
-          <input type="number" min="0.01" step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+          <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
         <Field label={two ? 'From Account' : 'Account'}>
           <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
@@ -140,7 +143,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
               <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
             </Field>
             <Field label="TDS (₹)">
-              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
+              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, Number(f.tds) || 0, Number(e.target.value) || 0)) } : {}) })} />
             </Field>
           </>
         )}
@@ -151,6 +154,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           <textarea rows={2} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
         </Field>
       </div>
+      {inv && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={Number(f.tds) || 0} onFix={(n) => set({ amount: String(n) })} />}
       <AttachmentField value={file} onChange={setFile} />
       <FormFoot onCancel={onDone} />
     </form>
@@ -505,7 +509,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
                         {t.type === 'Transfer' ? 'Internal Transfer' : t.party || 'Not categorized'}
                       </button>
                     }
-                    b={t.type === 'Transfer' ? t.party : t.invoiceId ? state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : undefined}
+                    b={t.type === 'Transfer' ? t.party : t.invoiceId ? `${state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo}${t.tdsAmount ? ` • TDS ${formatINR(t.tdsAmount)}` : ''}` : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : undefined}
                   />
                 </td>
                 <td className="max-w-[260px]">
