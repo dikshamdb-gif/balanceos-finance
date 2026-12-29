@@ -3,6 +3,7 @@ import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
+import { facilityLeft, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
 import type {
@@ -163,10 +164,13 @@ interface FinanceContextValue {
   addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => boolean;
   addIncome: (input: IncomeInput) => boolean;
   addTransfer: (input: { companyId: string; fromAccountId: string; toAccountId: string; date: string; amount: number; transferMode: string; utr: string; remarks: string; attachmentName?: string; attachmentId?: string }) => boolean;
-  completeTransaction: (txnId: string, party: string, type: 'Income' | 'Expense', gstRate?: number) => boolean;
+  /** Books an incomplete bank line where it belongs: income, expense, transfer, loan, withdrawal or inter-company. */
+  categorizeTransaction: (txnId: string, choice: BankChoice) => boolean;
+  /** Takes the category of a bank line back; it waits under Incomplete again. */
+  uncategorizeTransaction: (txnId: string) => boolean;
   updateTransaction: (txnId: string, patch: TransactionPatch) => boolean;
   deleteTransactions: (txnIds: string[]) => boolean;
-  importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { party: string }>) => boolean;
+  importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { choice: BankChoice }>) => boolean;
 
   createInvoice: (inv: InvoiceDraft) => boolean;
   updateInvoice: (id: string, inv: InvoiceDraft) => boolean;
@@ -402,6 +406,124 @@ function removeTxns(s: AppState, ids: Set<string>): Result {
     if (t.type === 'Partner Withdraw') next = { ...next, withdrawals: next.withdrawals.filter((w) => w.id !== t.withdrawalId) };
   }
   return next;
+}
+
+type BankLine = Pick<Transaction, 'date' | 'companyId' | 'accountId' | 'amount' | 'remarks'> & { id?: string; utr: string };
+/** Opens or settles whatever the choice points at. Gives the new books and the fields that turn the bank line into that entry. */
+function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base: AppState; patch: Pick<Transaction, 'type' | 'party'> & Partial<Transaction> } {
+  const k = KINDS[c.kind];
+  const extra = Number(c.extra) || 0;
+  if (!isReady(c)) return k.party ? 'Enter the party name' : k.pick === 'partner' ? 'Choose the partner' : k.pick === 'account' || k.pick === 'other-company' ? 'Choose the other account' : 'Choose the loan this belongs to';
+  if (extra < 0) return 'Enter zero or more';
+  const party = c.party.trim();
+  const months = Math.max(1, Math.round(extra) || 12);
+  const other = s.accounts.find((a) => a.id === c.target);
+  const nameOf = (id?: string) => s.companies.find((x) => x.id === id)?.name || '';
+
+  if (c.kind === 'income' || c.kind === 'expense') {
+    const [base, folderId] = withFolder(s, party, l.companyId, c.kind === 'income' ? 'client' : 'vendor');
+    const inv = c.kind === 'income' ? s.invoices.find((i) => i.id === c.invoiceId) : undefined;
+    if (!inv && extra > 100) return 'GST can not be above 100%';
+    const usd = inv?.currency === 'USD';
+    const tds = inv && !usd ? cleanAmount(extra) : 0;
+    const rate = inv ? (inv.gstEnabled && !usd ? inv.gstRate : 0) : extra;
+    const patch = {
+      type: c.kind === 'income' ? ('Income' as const) : ('Expense' as const),
+      party,
+      folderId,
+      gstInclusive: rate > 0,
+      gstRate: rate,
+      gstAmount: gstInside(l.amount + tds, rate),
+      tdsAmount: tds || undefined,
+      ...(inv ? { invoiceId: inv.id, companyId: inv.companyId } : {}),
+      // The bank line has no dollars on it, so a dollar invoice is taken as paid in full at the rate that gives.
+      ...(inv && usd ? { currency: 'USD' as const, foreignAmount: invoiceDue(inv), exchangeRate: l.amount / Math.max(0.01, invoiceDue(inv)) } : {}),
+    };
+    const over = inv && overpays(s, inv.id, { amount: l.amount, ...patch });
+    return over || { base, patch };
+  }
+  if (k.pick === 'account') {
+    if (!other) return 'That account no longer exists';
+    const mine = accountName(s, l.accountId);
+    return {
+      base: s,
+      patch: k.dir === 'out'
+        ? { type: 'Transfer', party: `${mine} → ${other.displayName}`, toAccountId: other.id }
+        : { type: 'Transfer', party: `${other.displayName} → ${mine}`, accountId: other.id, toAccountId: l.accountId, companyId: other.companyId },
+    };
+  }
+  if (c.kind === 'withdraw') {
+    const p = s.partners.find((x) => x.id === c.target);
+    if (!p) return 'Choose the partner';
+    // The money has already left the bank, so this is a record and not a request.
+    const w = { id: uid('wd'), partnerId: p.id, companyId: l.companyId, date: l.date, amount: l.amount, withdrawalType: 'Monthly Drawing', accountId: l.accountId, utr: l.utr, remarks: l.remarks, status: 'Completed' as const, seq: seqNow() };
+    const limit = p.monthlyLimit || s.withdrawalPolicy.globalMonthlyLimit;
+    const total = s.withdrawals.filter((x) => x.partnerId === p.id && x.status === 'Completed' && x.date.startsWith(l.date.slice(0, 7))).reduce((n, x) => n + x.amount, l.amount);
+    const base = { ...s, withdrawals: [w, ...s.withdrawals] };
+    return {
+      base: limit > 0 && total > limit && s.withdrawalPolicy.overLimitAlertGate ? notify(base, { category: 'Compliance', title: `${p.name} passed the ${formatINR(limit)} monthly limit.`, targetPage: 'withdrawals' }, 'np-4') : base,
+      patch: { type: 'Partner Withdraw', party: p.name, partnerId: p.id, withdrawalId: w.id },
+    };
+  }
+  if (c.kind === 'employee-new') {
+    const [base, folderId] = withFolder(s, party, l.companyId, 'employee');
+    const id = uid('emp');
+    const loan: EmployeeLoan = {
+      id, code: nextCode(s.employeeLoans.map((x) => x.code), 'LN-', 3), companyId: l.companyId, employeeName: party, department: '', principalAmount: l.amount, openingRecovered: 0, recoveredAmount: 0, interestRate: 0, tenureMonths: months,
+      installmentAmount: Math.ceil(l.amount / months), recoveryMode: 'Auto-Deduct via Monthly Payroll', disbursementAccountId: l.accountId, disbursementDate: l.date, expectedClosureDate: addMonths(l.date, months), purpose: l.remarks, status: 'Active', events: [], seq: seqNow(),
+    };
+    return { base: { ...base, employeeLoans: [loan, ...s.employeeLoans] }, patch: { type: 'Employee Loan', party, folderId, loanId: id, loanAction: 'disburse' } };
+  }
+  if (c.kind === 'employee-back') {
+    const loan = s.employeeLoans.find((x) => x.id === c.target);
+    if (!loan) return 'That loan no longer exists';
+    const left = round2(loan.principalAmount - loan.recoveredAmount);
+    if (l.amount > left + 0.005) return `${loan.code} has only ${formatINR(left)} left to recover`;
+    const [base, folderId] = withFolder(s, loan.employeeName, loan.companyId, 'employee');
+    return { base, patch: { type: 'Employee Loan', party: loan.employeeName, folderId, companyId: loan.companyId, loanId: loan.id, loanAction: 'recovery', channel: 'Bank Transfer / NEFT' } };
+  }
+  if (k.pick === 'facility') {
+    const f = s.facilities.find((x) => x.id === c.target);
+    if (!f) return 'That record no longer exists';
+    if (extra > l.amount) return 'Interest can not be more than the amount';
+    const left = facilityLeft(f);
+    if (l.amount - extra > left + 0.005) return `${f.code} has only ${formatINR(left)} principal left. Enter the rest as interest.`;
+    const inter = f.nature === 'Inter-Company';
+    const [base, folderId] = inter ? [s, undefined] : withFolder(s, f.partyName, f.companyId);
+    const far = k.dir === 'out' ? f.accountId : f.toAccountId;
+    if (inter && (!far || far === l.accountId)) return `${f.code} uses this same account on both sides. Record it from Borrow & Lend.`;
+    return {
+      base,
+      patch: {
+        type: f.nature === 'Borrowing' ? 'Borrow' : inter ? 'Inter-Company' : 'Lend',
+        party: f.partyName,
+        folderId,
+        companyId: inter ? f.toCompanyId || f.companyId : f.companyId,
+        facilityId: f.id,
+        facilityAction: 'event',
+        interestComponent: extra || undefined,
+        ...(inter ? (k.dir === 'out' ? { toAccountId: far } : { accountId: far, toAccountId: l.accountId }) : {}),
+      },
+    };
+  }
+  // A new borrowing, lending or inter-company entry.
+  const inter = k.pick === 'other-company';
+  if (inter && !other) return 'That account no longer exists';
+  const [from, to] = k.dir === 'out' ? [l.accountId, c.target] : [c.target, l.accountId];
+  const [lender, borrower] = k.dir === 'out' ? [l.companyId, other?.companyId] : [other?.companyId || l.companyId, l.companyId];
+  if (inter && lender === borrower) return 'Choose an account of another company';
+  const [base, folderId] = inter ? [s, undefined] : withFolder(s, party, l.companyId);
+  const name = inter ? `${nameOf(lender)} → ${nameOf(borrower)}` : party;
+  const id = uid('fac');
+  const f: BorrowLendFacility = {
+    id, code: nextCode(s.facilities.map((x) => x.code), 'BL-', 3), nature: inter ? 'Inter-Company' : c.kind === 'borrow-new' ? 'Borrowing' : 'Lending', companyId: inter ? lender : l.companyId, toCompanyId: inter ? borrower : undefined, partyName: name,
+    accountId: inter ? from : l.accountId, toAccountId: inter ? to : undefined, principalAmount: l.amount, settledAmount: 0, interestRate: 0, tenureMonths: months, installmentAmount: Math.ceil(l.amount / months), disbursementDate: l.date, maturityDate: addMonths(l.date, months),
+    utr: l.utr, purpose: l.remarks, status: 'Active', events: [], seq: seqNow(),
+  };
+  return {
+    base: { ...base, facilities: [f, ...s.facilities] },
+    patch: { type: inter ? 'Inter-Company' : c.kind === 'borrow-new' ? 'Borrow' : 'Lend', party: name, folderId, facilityId: id, facilityAction: 'create', ...(inter ? { companyId: lender, accountId: from, toAccountId: to } : {}) },
+  };
 }
 
 /** Reminders worked out from the books right now. They disappear once the cause is fixed. */
@@ -855,26 +977,34 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return audit(next, 'Banking', 'Funds transferred', `${formatINR(i.amount)} from ${from.displayName} to ${to.displayName}.`);
     }, `Transferred ${formatINR(i.amount)}`);
 
-  const completeTransaction: FinanceContextValue['completeTransaction'] = (id, party, type, gstRate = 0) =>
-    change('transactions', (s) => {
+  const categorizeTransaction: FinanceContextValue['categorizeTransaction'] = (id, choice) => {
+    const kind = KINDS[choice.kind];
+    let matched = '';
+    return change(PAGE_PERMISSION[kind.page], (s) => {
       const t = s.transactions.find((x) => x.id === id);
       if (!t) return 'That entry no longer exists';
-      if (!party.trim()) return 'Enter the party name';
-      const [base, folderId] = withFolder(s, party, t.companyId);
-      return audit(
-        {
-          ...base,
-          transactions: s.transactions.map((x) =>
-            x.id === id
-              ? { ...x, party: party.trim(), type, folderId, incomplete: false, gstInclusive: gstRate > 0, gstRate, gstAmount: gstInside(grossOf(x), gstRate), updatedBy: s.currentUser.name }
-              : x
-          ),
-        },
-        'Transactions',
-        'Entry completed',
-        `${t.txnCode} set to ${type}, ${party.trim()}.`
-      );
-    }, 'Entry completed');
+      const out = applyCategory(s, { ...t, utr: t.utr || '' }, choice);
+      if (typeof out === 'string') return out;
+      const mirror = kind.pick === 'account' || kind.pick === 'other-company' ? mirrorOf(s, choice.target, kind.dir, t.amount, t.date, id) : undefined;
+      matched = mirror?.txnCode || '';
+      const next: Transaction = { ...t, ...out.patch, incomplete: false, draftKind: undefined, bank: { accountId: t.accountId, dir: t.type === 'Income' ? 'in' : 'out' }, mirror, updatedBy: s.currentUser.name };
+      return audit({ ...out.base, transactions: s.transactions.filter((x) => x.id !== mirror?.id).map((x) => (x.id === id ? next : x)) }, 'Transactions', 'Entry categorized', `${t.txnCode}: ${kind.label}, ${next.party}, ${formatINR(t.amount)}.`);
+    }, () => (matched ? `${kind.saved}. ${matched} is the other side, so it is counted once.` : kind.saved));
+  };
+
+  const uncategorizeTransaction = (id: string) =>
+    change('transactions', (s) => {
+      const t = s.transactions.find((x) => x.id === id);
+      if (!t?.bank) return 'Only bank statement entries can be categorized again';
+      const { accountId, dir } = t.bank;
+      const base = removeTxns(s, new Set([id]));
+      if (typeof base === 'string') return base;
+      const line: Transaction = {
+        id, txnCode: t.txnCode, date: t.date, companyId: s.accounts.find((a) => a.id === accountId)?.companyId || t.companyId, type: dir === 'in' ? 'Income' : 'Expense', party: '', remarks: t.remarks, accountId, amount: t.amount, utr: t.utr,
+        incomplete: true, draftKind: dir === 'in' ? 'income' : 'expense', updatedBy: s.currentUser.name, importKey: t.importKey, attachmentName: t.attachmentName, attachmentId: t.attachmentId, seq: t.seq,
+      };
+      return audit({ ...base, transactions: [line, ...(t.mirror ? [t.mirror] : []), ...base.transactions] }, 'Transactions', 'Category removed', `${t.txnCode}, ${formatINR(t.amount)}.`);
+    }, 'Moved to Incomplete. Choose the right category there.', 'info');
 
   const updateTransaction: FinanceContextValue['updateTransaction'] = (id, p) =>
     change('transactions', (s) => {
@@ -905,6 +1035,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         attachmentName: p.attachmentName,
         attachmentId: p.attachmentId,
         incomplete: false,
+        ...(t.incomplete ? { draftKind: undefined, bank: { accountId: t.accountId, dir: t.type === 'Income' ? ('in' as const) : ('out' as const) } } : {}),
         updatedBy: s.currentUser.name,
         ...(plain
           ? { gstInclusive: p.gstInclusive, gstRate: p.gstInclusive ? p.gstRate : 0, gstAmount: p.gstInclusive ? gstInside(amount + tds, p.gstRate) : 0, tdsAmount: tds || undefined }
@@ -966,31 +1097,26 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const acc = s.accounts.find((a) => a.id === accountId);
       if (!acc) return 'Choose the account this statement belongs to';
       if (!rows.length) return 'Select at least one row to import';
-      let base = s;
-      const folderOf = new Map<string, string | undefined>();
-      for (const r of rows) {
-        if (!r.party.trim()) continue;
-        const [with_, id] = withFolder(base, r.party, acc.companyId || companyId);
-        base = with_;
-        folderOf.set(r.party.trim().toLowerCase(), id);
+      const denied = rows.find((r) => isReady(r.choice) && !can(PAGE_PERMISSION[KINDS[r.choice.kind].page]));
+      if (denied) return `Your role can not record ${KINDS[denied.choice.kind].label}`;
+      let next = s;
+      // Oldest first so codes follow the calendar, and a loan is settled in the order it was paid.
+      for (const r of [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.line - b.line)) {
+        const line = { date: r.date, companyId: acc.companyId || companyId, accountId, amount: cleanAmount(r.amount), remarks: r.narration, utr: r.utr };
+        const dir = r.type === 'Income' ? ('in' as const) : ('out' as const);
+        const key = importKey(accountId, r);
+        if (!isReady(r.choice)) {
+          next = addTxns(next, [{ ...line, type: r.type, party: '', incomplete: true, draftKind: r.choice.kind, importKey: key }]);
+          continue;
+        }
+        const kind = KINDS[r.choice.kind];
+        const out = applyCategory(next, line, r.choice);
+        if (typeof out === 'string') return `${formatINR(r.amount)} on ${r.date.split('-').reverse().join('/')}: ${out}`;
+        const mirror = kind.pick === 'account' || kind.pick === 'other-company' ? mirrorOf(next, r.choice.target, kind.dir, line.amount, r.date) : undefined;
+        next = addTxns({ ...out.base, transactions: next.transactions.filter((t) => t.id !== mirror?.id) }, [{ ...line, ...out.patch, bank: { accountId, dir }, mirror, importKey: key }]);
+        // What is left on a loan or invoice must be right before the next line uses it.
+        if (kind.pick === 'facility' || kind.pick === 'loan' || r.choice.invoiceId) next = derive(next);
       }
-      const next = addTxns(
-        base,
-        // Oldest first so codes follow the calendar.
-        [...rows].sort((a, b) => a.date.localeCompare(b.date)).map((r) => ({
-          date: r.date,
-          companyId: acc.companyId || companyId,
-          type: r.type,
-          party: r.party.trim(),
-          folderId: folderOf.get(r.party.trim().toLowerCase()),
-          remarks: r.narration,
-          accountId,
-          amount: r.amount,
-          utr: r.utr,
-          incomplete: !r.party.trim() || undefined,
-          importKey: importKey(accountId, r),
-        }))
-      );
       return audit(next, 'Banking', 'Statement imported', `${rows.length} rows into ${acc.displayName}.`);
     }, `${rows.length} rows imported`);
 
@@ -1461,7 +1587,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addExpenses,
         addIncome,
         addTransfer,
-        completeTransaction,
+        categorizeTransaction,
+        uncategorizeTransaction,
         updateTransaction,
         deleteTransactions,
         importStatementRows,

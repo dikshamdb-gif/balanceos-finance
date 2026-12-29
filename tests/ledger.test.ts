@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE } from '../src/data/seedData';
 import { addMonths, bankAfterTds, derive, gstInside, gstSplit } from '../src/lib/ledger';
 import { cashFlow, profitAndLoss, taxEntries } from '../src/lib/reports';
+import { suggest } from '../src/lib/categorize';
 import { detectColumns, importKey, parseDelimited, readRows } from '../src/lib/statement';
 
 const read = (csv: string) => {
@@ -84,5 +85,23 @@ describe('TDS on an invoice receipt', () => {
   });
   it('leaves nothing for the bank when only the TDS is still open', () => {
     expect(bankAfterTds(10000, 10000, 0, 10000)).toBe(0);
+  });
+});
+
+describe('bank line categories', () => {
+  const s = INITIAL_STATE;
+  const bank = s.accounts.find((a) => a.type === 'Bank')!.id;
+  const kind = (text: string, dir: 'in' | 'out') => suggest(s, text, dir, bank).kind;
+  it('guesses the type from the narration and never against the bank direction', () => {
+    expect(kind('Loan principal repayment', 'out')).toBe('borrow-repay');
+    expect(kind('Partner withdrawal', 'out')).toBe('withdraw');
+    expect(kind('Employee loan disbursement', 'out')).toBe('employee-new');
+    expect(kind('Employee loan repayment received', 'in')).toBe('employee-back');
+    expect(kind('Funding received from director', 'in')).toBe('borrow-new');
+    expect(kind('Transfer to company reserve account', 'out')).toBe('transfer-out');
+    expect(kind('Employee salary batch', 'out')).toBe('expense');
+    expect(kind('BANK SERVICE CHARGE', 'out')).toBe('expense');
+    expect(kind('INWARD REMITTANCE / USD invoice', 'in')).toBe('income');
+    expect(kind('Partner withdrawal', 'in')).toBe('income');
   });
 });

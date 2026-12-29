@@ -129,6 +129,12 @@ export interface Transaction {
   attachmentName?: string;
   attachmentId?: string;
   importKey?: string;
+  /** Set on a categorized bank line: what the bank said, so the category can be taken back. */
+  bank?: { accountId: string; dir: 'in' | 'out' };
+  /** Category chosen for a line that is still incomplete. */
+  draftKind?: string;
+  /** The other bank's line for the same transfer, counted once with this one. */
+  mirror?: Transaction;
   seq?: number;
 }
 

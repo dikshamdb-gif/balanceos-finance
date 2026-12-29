@@ -1,0 +1,138 @@
+import type { AppState, BorrowLendFacility, FolderItem, PageId, Transaction } from '../types/finance';
+import { round2 } from './ledger';
+import type { PartyKind } from './parties';
+
+/** Everything a bank line can turn out to be. The direction is which way money moved in that bank account. */
+export type BankKind =
+  | 'expense' | 'transfer-out' | 'borrow-repay' | 'lend-new' | 'employee-new' | 'withdraw' | 'inter-new-out' | 'inter-repay-out'
+  | 'income' | 'transfer-in' | 'borrow-new' | 'lend-back' | 'employee-back' | 'inter-new-in' | 'inter-repay-in';
+
+export interface BankChoice {
+  kind: BankKind;
+  /** Name, for kinds that need one. */
+  party: string;
+  /** Account, loan, facility or partner, for the other kinds. */
+  target: string;
+  /** GST %, interest ₹ or months, as `extra` of the kind says. With an invoice: the TDS ₹ the client kept back. */
+  extra: string;
+  invoiceId: string;
+}
+
+interface KindInfo {
+  label: string;
+  dir: 'in' | 'out';
+  page: PageId;
+  saved: string;
+  party?: PartyKind;
+  pick?: 'account' | 'other-company' | 'facility' | 'loan' | 'partner';
+  extra?: 'gst' | 'interest' | 'months';
+}
+export const KINDS: Record<BankKind, KindInfo> = {
+  expense: { label: 'Expense', dir: 'out', page: 'transactions', saved: 'Expense saved', party: 'vendor', extra: 'gst' },
+  'transfer-out': { label: 'Account Transfer', dir: 'out', page: 'banking', saved: 'Transfer saved in Banking', pick: 'account' },
+  'borrow-repay': { label: 'Borrow Repayment', dir: 'out', page: 'borrow-lend', saved: 'Repayment saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'lend-new': { label: 'Lend (New)', dir: 'out', page: 'borrow-lend', saved: 'Lending saved in Borrow & Lend', party: 'party', extra: 'months' },
+  'employee-new': { label: 'Employee Loan Given', dir: 'out', page: 'employee-loans', saved: 'Loan saved in Employee Loans', party: 'employee', extra: 'months' },
+  withdraw: { label: 'Partner Withdrawal', dir: 'out', page: 'withdrawals', saved: 'Withdrawal saved in Withdrawals', pick: 'partner' },
+  'inter-new-out': { label: 'Inter-Company Given', dir: 'out', page: 'borrow-lend', saved: 'Inter-company entry saved in Borrow & Lend', pick: 'other-company', extra: 'months' },
+  'inter-repay-out': { label: 'Inter-Company Repayment', dir: 'out', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  income: { label: 'Income', dir: 'in', page: 'transactions', saved: 'Income saved', party: 'client', extra: 'gst' },
+  'transfer-in': { label: 'Account Transfer', dir: 'in', page: 'banking', saved: 'Transfer saved in Banking', pick: 'account' },
+  'borrow-new': { label: 'Borrow (New)', dir: 'in', page: 'borrow-lend', saved: 'Borrowing saved in Borrow & Lend', party: 'party', extra: 'months' },
+  'lend-back': { label: 'Lend Recovery', dir: 'in', page: 'borrow-lend', saved: 'Recovery saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+  'employee-back': { label: 'Employee Loan Recovery', dir: 'in', page: 'employee-loans', saved: 'Recovery saved in Employee Loans', pick: 'loan' },
+  'inter-new-in': { label: 'Inter-Company Received', dir: 'in', page: 'borrow-lend', saved: 'Inter-company entry saved in Borrow & Lend', pick: 'other-company', extra: 'months' },
+  'inter-repay-in': { label: 'Inter-Company Recovery', dir: 'in', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility', extra: 'interest' },
+};
+export const KIND_LIST = Object.keys(KINDS) as BankKind[];
+export const startChoice = (kind: BankKind): BankChoice => ({ kind, party: '', target: '', extra: '', invoiceId: '' });
+export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.trim() : c.target);
+export const facilityLeft = (f: BorrowLendFacility) => round2(f.principalAmount - f.settledAmount);
+
+type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies'>;
+/** What the second box offers for a kind that points at an existing record. `name` is what to look for in a narration. */
+export function targetsFor(s: Books, kind: BankKind, accountId: string): Array<{ id: string; label: string; name: string; left?: number }> {
+  const { pick } = KINDS[kind];
+  const companyId = s.accounts.find((a) => a.id === accountId)?.companyId;
+  const money = (n: number) => `₹ ${n.toLocaleString('en-IN')} left`;
+  if (pick === 'account' || pick === 'other-company')
+    return s.accounts
+      .filter((a) => !a.archived && a.id !== accountId && (pick === 'account' || (a.companyId !== companyId && a.type !== 'Corporate Card')))
+      .map((a) => {
+        const co = s.companies.find((c) => c.id === a.companyId)?.name || '';
+        return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };
+      });
+  if (pick === 'partner') return s.partners.map((p) => ({ id: p.id, label: p.name, name: p.name }));
+  if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active').map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(round2(l.principalAmount - l.recoveredAmount))})`, name: l.employeeName, left: round2(l.principalAmount - l.recoveredAmount) }));
+  if (pick === 'facility')
+    return s.facilities
+      .filter(
+        (f) =>
+          f.status === 'Active' &&
+          (kind === 'borrow-repay' ? f.nature === 'Borrowing' : kind === 'lend-back' ? f.nature === 'Lending' : f.nature === 'Inter-Company' && (kind === 'inter-repay-out' ? f.toCompanyId : f.companyId) === companyId)
+      )
+      .map((f) => ({ id: f.id, label: `${f.partyName} — ${f.code} (${money(facilityLeft(f))})`, name: f.partyName, left: facilityLeft(f) }));
+  return [];
+}
+
+const RAILS = /^(neft|imps|rtgs|upi|card|ach|nach|pos|atm|cash|chq|cheque|transfer|payment|bank)$/i;
+/** The folder a narration talks about: its full name, or a part between slashes that starts the name ("Google Ads" → Google Ads India). */
+export function partyIn(narration: string, folders: FolderItem[]): string {
+  const text = narration.toLowerCase();
+  const full = folders.filter((f) => f.name.length > 3 && text.includes(f.name.toLowerCase())).sort((a, b) => b.name.length - a.name.length)[0];
+  if (full) return full.name;
+  for (const part of text.split(/[/|]|\s-\s/).map((p) => p.trim())) {
+    if (part.length < 6 || RAILS.test(part)) continue;
+    const hits = folders.filter((f) => f.name.toLowerCase().startsWith(`${part} `));
+    if (hits.length === 1) return hits[0].name;
+  }
+  return '';
+}
+
+/** A first guess from the narration. It is only shown, never booked by itself unless the other box could be filled too. */
+export function suggest(s: Books & Pick<AppState, 'folders' | 'invoices'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
+  const t = narration.toLowerCase();
+  const staff = /\b(employee|staff)\b/.test(t) && /\b(loan|advance|emi)\b/.test(t) && !/salary|reimburs/.test(t);
+  const inv = dir === 'in' ? s.invoices.find((i) => i.status !== 'Paid' && i.invoiceNo.length > 4 && t.includes(i.invoiceNo.toLowerCase())) : undefined;
+  if (inv) return { ...startChoice('income'), party: inv.client, invoiceId: inv.id };
+  const own = /\b(self|own account|sweep)\b|transfer (to|from) .*(account|a\/c)|inter.?bank/.test(t);
+  const has = (k: BankKind) => targetsFor(s, k, accountId).length > 0;
+  const rules: Array<[boolean, BankKind]> =
+    dir === 'out'
+      ? [
+          [staff, 'employee-new'],
+          [/\bpartner\b|\bdrawings?\b/.test(t), 'withdraw'],
+          [/inter.?company/.test(t), 'inter-new-out'],
+          [own, 'transfer-out'],
+          [/\b(loan|emi|borrow\w*)\b/.test(t) && !/employee|staff/.test(t), 'borrow-repay'],
+        ]
+      : [
+          [staff, 'employee-back'],
+          [/inter.?company/.test(t), 'inter-new-in'],
+          [own, 'transfer-in'],
+          [/\b(loan|lent|lending)\b.*\b(repay\w*|recover\w*|return\w*)\b/.test(t), 'lend-back'],
+          [/\b(loan|funding|borrow\w*)\b|director|promoter/.test(t), 'borrow-new'],
+        ];
+  const kind = rules.find(([yes, k]) => yes && (!KINDS[k].pick || has(k)))?.[1] || (dir === 'out' ? 'expense' : 'income');
+  const c = startChoice(kind);
+  if (KINDS[kind].party) return { ...c, party: partyIn(narration, s.folders) };
+  const named = targetsFor(s, kind, accountId).filter((x) => x.name.length > 3 && t.includes(x.name.toLowerCase()));
+  return named.length === 1 ? { ...c, target: named[0].id } : c;
+}
+
+const days = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+/** The other bank's line for the same transfer, still waiting for a category. */
+export const mirrorOf = (s: Pick<AppState, 'transactions'>, otherAccount: string, dir: 'in' | 'out', amount: number, date: string, notId?: string): Transaction | undefined =>
+  s.transactions.find((t) => t.incomplete && t.id !== notId && t.accountId === otherAccount && t.type === (dir === 'out' ? 'Income' : 'Expense') && t.amount === amount && days(t.date, date) <= 3);
+
+/** An entry already in the books, typed by hand or booked from the other bank's statement, that this line would repeat. */
+export function alreadyBooked(list: Transaction[], legs: (t: Transaction) => Array<{ accountId: string; direction: 'in' | 'out'; amount: number }>, line: { accountId: string; dir: 'in' | 'out'; amount: number; date: string }, used: Set<string>): Transaction | undefined {
+  return list.find(
+    (t) =>
+      !used.has(t.id) &&
+      !t.importKey?.startsWith(`${line.accountId}|`) &&
+      !t.mirror?.importKey?.startsWith(`${line.accountId}|`) &&
+      days(t.date, line.date) <= (t.type === 'Transfer' || t.type === 'Inter-Company' ? 3 : 0) &&
+      legs(t).some((l) => l.accountId === line.accountId && l.direction === line.dir && l.amount === line.amount)
+  );
+}

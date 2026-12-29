@@ -7,11 +7,12 @@ import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { Badge } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, Field, FormFoot, PageHead, Section, Table, Tile, card, inputCls, linkBtn, plainBtn } from '../ui/Kit';
-import { findFolder } from '../../lib/parties';
-import { PartyPicker, useParties } from '../ui/PartyPicker';
+import { alreadyBooked, isReady, type BankChoice } from '../../lib/categorize';
+import { cashLegs } from '../../lib/ledger';
+import { ExtraCell, KindSelect, TargetCell, useSettleParty, useSuggest } from './BankCategory';
 import { useStartAccount } from './Forms';
 
-type Draft = StatementRow & { party: string; include: boolean; duplicate: boolean };
+type Draft = StatementRow & { choice: BankChoice; include: boolean; duplicate: string };
 const FIELDS: Array<[keyof ColumnMap, string]> = [
   ['date', 'Transaction Date (Required)'],
   ['narration', 'Description / Narration (Required)'],
@@ -25,7 +26,8 @@ const STEPS = ['Upload Statement File', 'Map Statement Column', 'Verify & Import
 
 export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const { state, importStatementRows, pushToast } = useFinance();
-  const { ensure } = useParties();
+  const settle = useSettleParty();
+  const guess = useSuggest();
   const [account, setAccount] = useState(useStartAccount());
   const [step, setStep] = useState(0);
   const [file, setFile] = useState<{ name: string; size: number } | null>(null);
@@ -52,25 +54,28 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
     if (map.amount < 0 && map.debit < 0 && map.credit < 0) return pushToast('Choose the debit and credit columns', 'error');
     const r = readRows(raw, head.headerIndex, map);
     const here = state.transactions.filter((t) => t.accountId === account || t.toAccountId === account);
-    const known = new Set(here.map((t) => t.importKey).filter(Boolean));
+    const known = new Set(here.flatMap((t) => [t.importKey, t.mirror?.importKey]).filter(Boolean));
     const refs = new Set(here.filter((t) => t.utr).map((t) => `${t.utr}|${t.amount}`));
     const seen = new Set<string>();
+    const used = new Set<string>();
     setSkipped(r.skipped);
     setRows(
       r.rows.map((x) => {
         const key = importKey(account, x);
-        const duplicate = known.has(key) || seen.has(key) || Boolean(x.utr && refs.has(`${x.utr}|${x.amount}`));
+        const dir = x.type === 'Income' ? 'in' : 'out';
+        const exact = known.has(key) || seen.has(key) || Boolean(x.utr && refs.has(`${x.utr}|${x.amount}`));
+        const alike = exact ? undefined : alreadyBooked(here, cashLegs, { accountId: account, dir, amount: x.amount, date: x.date }, used);
+        if (alike) used.add(alike.id);
+        const duplicate = exact ? 'Already in the books' : alike ? `Looks like ${alike.txnCode}. Tick it if it is a separate payment.` : '';
         seen.add(key);
-        // A known party named in the narration saves typing it again.
-        const text = x.narration.toLowerCase();
-        const party = [...new Set([...state.transactions.filter((t) => t.type === x.type).map((t) => t.party), ...state.folders.map((f) => f.name)])].filter((p) => p.length > 3 && findFolder(state.folders, p)).find((p) => text.includes(p.toLowerCase())) || '';
-        return { ...x, party, include: !duplicate, duplicate };
+        return { ...x, choice: guess(x.narration, dir, account), include: !duplicate, duplicate };
       })
     );
     setStep(2);
   };
   const chosen = rows.filter((r) => r.include);
   const edit = (line: number, p: Partial<Draft>) => setRows((old) => old.map((r) => (r.line === line ? { ...r, ...p } : r)));
+  const cat = (r: Draft) => ({ value: r.choice, onChange: (choice: BankChoice) => edit(r.line, { choice }), accountId: account, amount: r.amount, dir: r.type === 'Income' ? ('in' as const) : ('out' as const), name: `Line ${r.line}` });
   const fieldOf = (i: number) => (map ? FIELDS.find(([k]) => map[k] === i)?.[0] || '' : '');
   const setField = (i: number, k: string) =>
     setMap((m) => {
@@ -103,15 +108,14 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         if (step === 0) return file ? setStep(1) : pushToast('Choose your bank statement first', 'error');
         if (step === 1) return review();
         if (!chosen.length) return pushToast('Tick at least one row', 'error');
-        const names = new Map<number, string>();
-        for (const r of chosen) {
-          if (!r.party.trim()) continue;
-          const party = await ensure(r.party, r.type === 'Income' ? 'client' : 'vendor');
-          if (!party) return;
-          names.set(r.line, party);
-          edit(r.line, { party });
+        const ready: Array<StatementRow & { choice: BankChoice }> = [];
+        for (const { line, date, narration, type, amount, utr, choice: c } of chosen) {
+          const choice = await settle(c);
+          if (!choice) return;
+          ready.push({ line, date, narration, type, amount, utr, choice });
+          edit(line, { choice });
         }
-        if (importStatementRows('', account, chosen.map(({ line, date, narration, type, amount, utr }) => ({ line, date, narration, type, amount, utr, party: names.get(line) || '' })))) onDone();
+        if (importStatementRows('', account, ready)) onDone();
       }}
     >
       <PageHead title="Import Bank Statement" onBack={() => (step ? setStep(step - 1) : onDone())} />
@@ -200,13 +204,13 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         <>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             <Tile label="Detected Rows" value={String(rows.length)} note={skipped.length ? `${skipped.length} unreadable` : undefined} />
-            <Tile label="Auto-Matched" value={String(rows.filter((r) => r.party && !r.duplicate).length)} color="text-[#15803d]" />
-            <Tile label="Needs Category" value={String(chosen.filter((r) => !r.party).length)} color="text-[#b45309]" />
+            <Tile label="Auto-Matched" value={String(rows.filter((r) => isReady(r.choice) && !r.duplicate).length)} color="text-[#15803d]" />
+            <Tile label="Needs Category" value={String(chosen.filter((r) => !isReady(r.choice)).length)} color="text-[#b45309]" />
             <Tile label="Duplicates Skipped" value={String(rows.filter((r) => r.duplicate).length)} />
           </div>
           <div className={`${card} overflow-hidden`}>
             <h3 className="px-4 py-3 text-[14px] font-semibold">Statement Review & Matches</h3>
-            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Party / Category', 'Type', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
+            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Type', 'Party / Category', 'GST / Interest', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
               {rows.map((r) => (
                 <tr key={r.line} className={`[&>td]:px-4 [&>td]:py-2.5 ${r.include ? '' : 'text-[#94a3b8]'}`}>
                   <td>
@@ -215,13 +219,16 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                   <td className="whitespace-nowrap">{formatDisplayDate(r.date)}</td>
                   <td className="max-w-[300px]">
                     <span className="line-clamp-2">{r.narration}</span>
-                    {r.duplicate && <span className="font-medium text-[#b45309]">Already in the books</span>}
+                    {r.duplicate && <span className="font-medium text-[#b45309]">{r.duplicate}</span>}
                   </td>
-                  <td className="min-w-[190px]">
-                    <PartyPicker compact kind={r.type === 'Income' ? 'client' : 'vendor'} placeholder="Select Vendor / Party" aria-label={`Line ${r.line} party`} value={r.party} onChange={(party) => edit(r.line, { party })} className={`${inputCls} !h-[32px] !text-[12px]`} />
+                  <td className="min-w-[220px]">
+                    <KindSelect {...cat(r)} />
                   </td>
-                  <td>
-                    <Badge label={r.type} tone={r.type === 'Income' ? 'green' : 'red'} />
+                  <td className="min-w-[220px]">
+                    <TargetCell {...cat(r)} />
+                  </td>
+                  <td className="w-[110px] min-w-[110px]">
+                    <ExtraCell {...cat(r)} />
                   </td>
                   <td className="font-mono">{r.utr || '—'}</td>
                   <td className={`whitespace-nowrap text-right font-medium ${r.type === 'Income' ? 'text-[#15803d]' : 'text-[#b91c1c]'}`}>

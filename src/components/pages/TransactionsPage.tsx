@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
+import { KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
 import type { BorrowLendNature, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
+import { ExtraCell, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
@@ -169,7 +171,7 @@ const deleteText = (list: Transaction[]) => {
   return `Account balances are put back.${list.some((t) => t.invoiceId) ? ' The invoice becomes due again.' : ''}${linked ? ' The loan and all its entries go too.' : ''} This can not be undone.`;
 };
 
-const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; onEdit: () => void; onDelete: () => void }> = ({ t, onOpenInvoice, onEdit, onDelete }) => {
+const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; onEdit: () => void; onDelete: () => void; onRecategorize: () => void }> = ({ t, onOpenInvoice, onEdit, onDelete, onRecategorize }) => {
   const { state, setSelectedTxnId } = useFinance();
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
   const inv = state.invoices.find((i) => i.id === t.invoiceId);
@@ -222,6 +224,11 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
         <button type="button" className={plainBtn} onClick={onEdit}>
           <Icon name="edit" /> Edit
         </button>
+        {t.bank && (
+          <button type="button" className={plainBtn} onClick={onRecategorize}>
+            Change Category
+          </button>
+        )}
         <button type="button" className={dangerBtn} onClick={onDelete}>
           <Icon name="delete" /> Delete
         </button>
@@ -287,15 +294,19 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
 
 /** One uncategorized row, finished in place. */
 const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
-  const { state, completeTransaction, setSelectedTxnId, pushToast } = useFinance();
-  const { ensure } = useParties();
-  const [f, setF] = useState({ party: t.party, type: t.type as 'Income' | 'Expense', gst: '' });
+  const { state, categorizeTransaction, setSelectedTxnId } = useFinance();
+  const settle = useSettleParty();
+  const suggest = useSuggest();
+  const dir = t.type === 'Income' ? 'in' : 'out';
+  const [c, setC] = useState<BankChoice>(() => {
+    const guess = suggest(t.remarks, dir, t.accountId);
+    return t.draftKind && t.draftKind in KINDS && t.draftKind !== guess.kind ? startChoice(t.draftKind as BankKind) : { ...guess, party: t.party || guess.party };
+  });
+  const cat = { value: c, onChange: setC, accountId: t.accountId, amount: t.amount, dir, name: t.txnCode } as const;
   const finish = async () => {
-    if (!f.party.trim()) return pushToast('Enter the party name', 'error');
-    const party = await ensure(f.party, f.type === 'Income' ? 'client' : 'vendor');
-    if (party) completeTransaction(t.id, party, f.type, Number(f.gst) || 0);
+    const choice = await settle(c);
+    if (choice) categorizeTransaction(t.id, choice);
   };
-  const cell = `${inputCls} !h-[32px] !text-[12px]`;
   return (
     <tr className="[&>td]:px-4 [&>td]:py-3">
       <td className="whitespace-nowrap">
@@ -304,24 +315,21 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
           <span className="mt-1 block font-mono text-[#475569]">{t.txnCode}</span>
         </button>
       </td>
-      <td className="min-w-[190px]">
-        <PartyPicker compact kind={f.type === 'Income' ? 'client' : 'vendor'} aria-label="Vendor or party" placeholder="Select Vendor / Party" value={f.party} onChange={(party) => setF((o) => ({ ...o, party }))} className={cell} />
+      <td className="min-w-[220px]">
+        <KindSelect {...cat} />
       </td>
-      <td className="min-w-[110px]">
-        <select aria-label="Type" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value as 'Income' | 'Expense' })} className={cell}>
-          <option>Income</option>
-          <option>Expense</option>
-        </select>
+      <td className="min-w-[230px]">
+        <TargetCell {...cat} />
       </td>
-      <td className="w-[90px] min-w-[90px]">
-        <input type="number" min="0" max="100" aria-label="Inclusive GST percent" placeholder="GST %" value={f.gst} onChange={(e) => setF({ ...f, gst: e.target.value })} className={`${cell} no-spin`} />
+      <td className="w-[110px] min-w-[110px]">
+        <ExtraCell {...cat} />
       </td>
       <td className="max-w-[260px] text-[#475569]">
         <span className="line-clamp-2">{t.remarks}</span>
       </td>
       <td className="text-[#475569]">{state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
       <td className="text-right">
-        <Amount t={{ ...t, type: f.type }} />
+        <Amount t={{ ...t, type: KINDS[c.kind].dir === 'in' ? 'Income' : 'Expense' }} />
       </td>
       <td className="text-right">
         <button type="button" onClick={() => void finish()} className={`${primaryBtn} !h-[30px] !text-[12px]`}>
@@ -333,7 +341,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
 };
 
 export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null; onClearExternalFormMode: () => void; onOpenInvoice: (id: string) => void }> = ({ externalFormMode, onClearExternalFormMode, onOpenInvoice }) => {
-  const { state, selectedTxnId, setSelectedTxnId, setSelectedCompanyId, deleteTransactions } = useFinance();
+  const { state, selectedTxnId, setSelectedTxnId, setSelectedCompanyId, deleteTransactions, uncategorizeTransaction } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
@@ -405,6 +413,16 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
   const drop = async (list: Transaction[]) => {
     if (await confirm({ title: list.length > 1 ? `Delete ${list.length} transactions?` : `Delete ${list[0].txnCode}?`, text: deleteText(list), confirmLabel: 'Delete', danger: true })) if (deleteTransactions(list.map((t) => t.id))) setPicked([]);
   };
+  /** Back to Incomplete, with the row in view so the right category can be chosen. */
+  const recategorize = (t: Transaction) => {
+    if (!uncategorizeTransaction(t.id)) return;
+    setSelectedTxnId(null);
+    setTab('incomplete');
+    setSearch(t.txnCode);
+    setAccount('all');
+    setParty('all');
+    setBy('all');
+  };
   const editing = state.transactions.find((t) => t.id === editId);
   const editor = (
     <Modal open={Boolean(editing)} onClose={() => setEditId(null)} title={`Edit ${editing?.txnCode || ''}`}>
@@ -418,7 +436,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
   if (txn)
     return (
       <>
-        <Detail key={txn.id} t={txn} onOpenInvoice={onOpenInvoice} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} />
+        <Detail key={txn.id} t={txn} onOpenInvoice={onOpenInvoice} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} onRecategorize={() => recategorize(txn)} />
         {editor}
       </>
     );
@@ -487,7 +505,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
 
         {tab === 'incomplete' ? (
           <>
-            <Table heads={['Date & Txn ID', 'Party / Vendor', 'Type', 'GST', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported rows without a party show up here." />}>
+            <Table heads={['Date & Txn ID', 'Type', 'Party / Category', 'GST / Interest', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
               {shown.map((t) => (
                 <FinishRow key={t.id} t={t} />
               ))}
@@ -534,7 +552,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
                   <Amount t={t} />
                 </td>
                 <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                  <RowMenu label={`Actions for ${t.txnCode}`} items={[{ label: 'View Details', onClick: () => setSelectedTxnId(t.id) }, { label: 'Edit', onClick: () => setEditId(t.id) }, { label: 'Delete', danger: true, onClick: () => void drop([t]) }]} />
+                  <RowMenu label={`Actions for ${t.txnCode}`} items={[{ label: 'View Details', onClick: () => setSelectedTxnId(t.id) }, { label: 'Edit', onClick: () => setEditId(t.id) }, ...(t.bank ? [{ label: 'Change Category', onClick: () => recategorize(t) }] : []), { label: 'Delete', danger: true, onClick: () => void drop([t]) }]} />
                 </td>
               </tr>
             ))}
