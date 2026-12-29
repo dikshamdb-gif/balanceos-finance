@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Building2, Calendar, FileUp, Landmark, Receipt, SlidersHorizontal } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { inPeriod } from '../../lib/ledger';
@@ -62,6 +62,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       // kept for this visit only
     }
   };
+  // The chart is drawn at the width it has, so a wide screen gives it room instead of enlarging its text.
+  const [chartWidth, setChartWidth] = useState(690);
+  const chartBox = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return;
+    const measure = () => setChartWidth(Math.max(280, Math.round(el.clientWidth)));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
 
   const compFilter = state.selectedCompanyId;
@@ -308,14 +318,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
     ['Company-Interchange', kpis.interCompany, 'borrow-lend'],
   ];
   const position = kpis.totalLend - kpis.totalBorrow;
-  const W = 690;
+  const W = chartWidth;
   const H = 230;
   const left = 44;
   const base = 196;
   const top = 32;
   const slot = (W - left) / monthlySeries.length;
   const y = (v: number) => base - (v / maxChartVal) * (base - top);
-  const bar = Math.min(17, slot * 0.3);
+  const bar = Math.min(26, slot * 0.3);
   const hover = monthlySeries.find((m) => m.key === hoveredMonth);
   const cards = filteredAccounts.filter((a) => a.type !== 'Corporate Card').sort((a, b) => b.balance - a.balance);
   const bigAccount = Math.max(1, ...cards.map((a) => a.balance));
@@ -400,30 +410,32 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                   </>
                 )}
               </p>
-              <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Income and expense by month" className="w-full" onMouseLeave={() => setHoveredMonth(null)}>
-                {[0, 0.25, 0.5, 0.75, 1].map((k) => (
-                  <g key={k}>
-                    <line x1={left} x2={W} y1={y(maxChartVal * k)} y2={y(maxChartVal * k)} stroke="#e2e8f0" strokeDasharray={k ? '3 3' : undefined} />
-                    <text x={left - 12} y={y(maxChartVal * k) + 4} textAnchor="end" fontSize="10.5" fill="#64748b">
-                      {k ? short(maxChartVal * k) : 0}
-                    </text>
-                  </g>
-                ))}
-                {monthlySeries.map((m, i) => {
-                  const mid = left + slot * (i + 0.5);
-                  const col = (x: number, v: number, fill: string) => v > 0 && <rect x={x} y={y(v)} width={bar} height={base - y(v)} rx="2" fill={fill} />;
-                  return (
-                    <g key={m.key} onMouseEnter={() => setHoveredMonth(m.key)}>
-                      <rect x={left + slot * i} y={top} width={slot} height={H - top} fill={hoveredMonth === m.key ? '#f1f5f9' : 'transparent'} />
-                      {col(mid - bar - 2.5, m.income, '#0b63e5')}
-                      {col(mid + 2.5, m.expense, '#94a3b8')}
-                      <text x={mid} y={base + 18} textAnchor="middle" fontSize="10.5" fill="#475569">
-                        {m.label}
+              <div ref={chartBox}>
+                <svg viewBox={`0 0 ${W} ${H}`} height={H} role="img" aria-label="Income and expense by month" className="block w-full" onMouseLeave={() => setHoveredMonth(null)}>
+                  {[0, 0.25, 0.5, 0.75, 1].map((k) => (
+                    <g key={k}>
+                      <line x1={left} x2={W} y1={y(maxChartVal * k)} y2={y(maxChartVal * k)} stroke="#e2e8f0" strokeDasharray={k ? '3 3' : undefined} />
+                      <text x={left - 12} y={y(maxChartVal * k) + 4} textAnchor="end" fontSize="10.5" fill="#64748b">
+                        {k ? short(maxChartVal * k) : 0}
                       </text>
                     </g>
-                  );
-                })}
-              </svg>
+                  ))}
+                  {monthlySeries.map((m, i) => {
+                    const mid = left + slot * (i + 0.5);
+                    const col = (x: number, v: number, fill: string) => v > 0 && <rect x={x} y={y(v)} width={bar} height={base - y(v)} rx="2" fill={fill} />;
+                    return (
+                      <g key={m.key} onMouseEnter={() => setHoveredMonth(m.key)}>
+                        <rect x={left + slot * i} y={top} width={slot} height={H - top} fill={hoveredMonth === m.key ? '#f1f5f9' : 'transparent'} />
+                        {col(mid - bar - 2.5, m.income, '#0b63e5')}
+                        {col(mid + 2.5, m.expense, '#94a3b8')}
+                        <text x={mid} y={base + 18} textAnchor="middle" fontSize="10.5" fill="#475569">
+                          {m.label}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
             </section>
           )}
           {show('Partner Withdrawals') && (
