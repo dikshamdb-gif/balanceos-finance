@@ -1,20 +1,125 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Download, Pencil, Plus, Printer, Settings, Trash2, X } from 'lucide-react';
+import { Copy, Download, Plus, Printer, Settings, X } from 'lucide-react';
 import { invoiceDue, useFinance, type InvoiceDraft } from '../../context/FinanceContext';
 import { invoiceHtml, printInvoice } from '../../lib/invoiceDoc';
 import { GSTIN_RE, gstSplit, inPeriod, round2 } from '../../lib/ledger';
 import { saveFile } from '../../lib/platform';
-import type { Invoice } from '../../types/finance';
+import type { Invoice, InvoicePaymentLink } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMoney, todayISO, uid } from '../../utils/format';
 import { useStartAccount, useStartCompany } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Field, FilterSelect, FormFoot, PeriodSelect, SearchBox, Table, Tile, card, dangerBtn, inputCls, plainBtn, primaryBtn, useConfirm, useExport, usePeriods, type Attachment } from '../ui/Kit';
+import { Icon } from '../ui/Icon';
+import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const addDays = (iso: string, n: number) => {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10);
 };
+
+/** A link lapses once its valid days are over. */
+const linkStatus = (l: InvoicePaymentLink) => (addDays(l.addedDate, l.validForDays) < todayISO() ? 'Expired' : l.status);
+
+const LinkModal: React.FC<{ onClose: () => void; onAdd: (l: Omit<InvoicePaymentLink, 'id'>) => boolean }> = ({ onClose, onAdd }) => {
+  const [f, setF] = useState({ url: '', date: todayISO(), days: '30' });
+  return (
+    <Modal open onClose={onClose} title="Add Payment Link" maxWidthClass="max-w-[448px]">
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (onAdd({ url: f.url.trim(), addedDate: f.date, validForDays: Number(f.days) || 30, status: 'Active' })) onClose();
+        }}
+      >
+        <Field label="Enter Payment link">
+          <input type="url" required pattern="https://.+" title="Starts with https://" placeholder="https://rzp.io/..." value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
+        </Field>
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="Date">
+            <input type="date" required value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+          </Field>
+          <Field label="Valid for (days)">
+            <input type="number" required min="1" max="365" value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })} />
+          </Field>
+        </div>
+        <button type="submit" className={`${primaryBtn} !h-[38px] w-full`}>
+          Add Link
+        </button>
+      </form>
+    </Modal>
+  );
+};
+
+const LinkTable: React.FC<{ links: InvoicePaymentLink[]; onAdd?: () => void; onRemove: (id: string) => void }> = ({ links, onAdd, onRemove }) => {
+  const { pushToast } = useFinance();
+  return (
+    <div>
+      <div className="mb-3 flex items-center justify-between">
+        <h3 className="text-[14px] font-semibold">Payment Links</h3>
+        {onAdd && (
+          <button type="button" className={linkBtn} onClick={onAdd}>
+            + Add Link
+          </button>
+        )}
+      </div>
+      <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+        <Table heads={['URL', 'Added Date', 'Valid for', 'Status', 'Action>']}>
+          {links.map((l) => (
+            <tr key={l.id} className="[&>td]:px-4 [&>td]:py-3">
+              <td className="max-w-[240px] truncate text-[#004cb6]">{l.url}</td>
+              <td className="whitespace-nowrap">{formatDisplayDate(l.addedDate)}</td>
+              <td className="whitespace-nowrap">{l.validForDays} days</td>
+              <td>
+                <Badge label={linkStatus(l)} tone={toneForStatus(linkStatus(l))} />
+              </td>
+              <td className="whitespace-nowrap text-right text-[#475569]">
+                <button
+                  type="button"
+                  aria-label="Copy link"
+                  className="mr-3"
+                  onClick={() =>
+                    navigator.clipboard?.writeText(l.url).then(
+                      () => pushToast('Link copied', 'info'),
+                      () => pushToast('Could not copy. Select the link and copy it.', 'error')
+                    )
+                  }
+                >
+                  <Copy className="h-4 w-4" />
+                </button>
+                <button type="button" aria-label="Remove link" onClick={() => onRemove(l.id)}>
+                  <Icon name="delete" />
+                </button>
+              </td>
+            </tr>
+          ))}
+          {!links.length && (
+            <tr>
+              <td colSpan={5} className="px-4 py-4 text-center text-[#64748b]">
+                No payment link added.
+              </td>
+            </tr>
+          )}
+        </Table>
+      </div>
+    </div>
+  );
+};
+
+/** The money box shown beside an invoice. */
+const Sums: React.FC<{ rows: Array<[string, string, string?]>; total: string }> = ({ rows, total }) => (
+  <dl className="rounded-[8px] bg-[#f8fafc] p-4 text-[13px] tabular-nums">
+    {rows.map(([k, v, c]) => (
+      <div key={k} className="flex justify-between py-1.5">
+        <dt className="text-[#475569]">{k}</dt>
+        <dd className={`font-medium ${c || ''}`}>{v}</dd>
+      </div>
+    ))}
+    <div className="mt-1.5 flex justify-between border-t border-[#e2e8f0] pt-3 text-[14px] font-semibold">
+      <dt>Total</dt>
+      <dd>{total}</dd>
+    </div>
+  </dl>
+);
 
 const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invoice, onDone }) => {
   const { state, createInvoice, updateInvoice, pushToast } = useFinance();
@@ -32,10 +137,11 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
     gst: String(invoice ? (invoice.gstEnabled ? invoice.gstRate : 0) : 18),
     tds: String(invoice?.tdsEnabled ? invoice.tdsRate : 0),
     notes: invoice?.notes || '',
-    link: '',
   });
   const [items, setItems] = useState(() => (invoice?.lineItems || [{ id: uid('li'), description: '', amount: 0 }]).map((l) => ({ ...l, amount: l.amount ? String(l.amount) : '' })));
   const [file, setFile] = useState<Attachment | null>(invoice?.attachmentName ? { name: invoice.attachmentName, id: invoice.attachmentId } : null);
+  const [links, setLinks] = useState<InvoicePaymentLink[]>(invoice?.paymentLinks || []);
+  const [linking, setLinking] = useState(false);
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const inr = f.currency === 'INR';
   const subtotal = round2(items.reduce((n, l) => n + (Number(l.amount) || 0), 0));
@@ -46,13 +152,21 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
   const total = round2(subtotal + gst);
   const split = gstSplit(gst, state.companies.find((c) => c.id === f.company)?.gstin, f.gstin);
 
+  const m = (n: number) => formatMoney(n, f.currency);
+  const terms = f.date && f.due ? Math.round((Date.parse(f.due) - Date.parse(f.date)) / 86400000) : 0;
+  const rates = (list: number[], now: number, yes: string) =>
+    [...new Set([...list, now])].sort((a, b) => a - b).map((r) => (
+      <option key={r} value={r}>
+        {r ? `${yes} (${r}%)` : 'No'}
+      </option>
+    ));
   return (
+    <>
     <form
-      className="space-y-5"
+      className="space-y-6"
       onSubmit={(e) => {
         e.preventDefault();
         if (f.gstin && !GSTIN_RE.test(f.gstin)) return pushToast("The client's GSTIN looks wrong. It has 15 characters.", 'error');
-        if (f.link && !/^https:\/\//.test(f.link)) return pushToast('Payment link must start with https://', 'error');
         const draft: InvoiceDraft = {
           invoiceNo: f.no,
           companyId: f.company,
@@ -71,7 +185,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
           gstAmount: gst,
           tdsAmount: tds,
           totalAmount: total,
-          paymentLinks: [...(invoice?.paymentLinks || []), ...(f.link ? [{ id: uid('pl'), url: f.link.trim(), addedDate: todayISO(), validForDays: 30, status: 'Active' as const }] : [])],
+          paymentLinks: links,
           notes: f.notes.trim() || undefined,
           attachmentName: file?.name,
           attachmentId: file?.id,
@@ -79,16 +193,20 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
         if (invoice ? updateInvoice(invoice.id, draft) : createInvoice(draft)) onDone();
       }}
     >
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Field label="Invoice number">
-          <input required value={f.no} onChange={(e) => set({ no: e.target.value })} />
-        </Field>
-        <Field label="Date">
-          <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value, ...(e.target.value && !invoice ? { due: addDays(e.target.value, cfg.defaultPaymentTermsDays) } : {}) })} />
-        </Field>
-        <Field label="Due date">
-          <input type="date" required min={f.date} value={f.due} onChange={(e) => set({ due: e.target.value })} />
-        </Field>
+      <PageHead title={invoice ? `Edit ${invoice.invoiceNo}` : 'New Invoice'} onBack={onDone} />
+      <datalist id="known-clients">
+        {[...new Set([...state.invoices.map((i) => i.client), ...state.folders.map((x) => x.name)])].map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <div className="grid items-start gap-6 xl:grid-cols-[1fr_300px]">
+        <div className={`${card} min-w-0 space-y-6 p-4 sm:p-6`}>
+          <div>
+            <h3 className="mb-4 text-[14px] font-semibold">Invoice Info</h3>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Invoice No.">
+                <input required value={f.no} onChange={(e) => set({ no: e.target.value })} />
+              </Field>
         <Field label="Client">
           <input
             required
@@ -100,6 +218,12 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
             }}
           />
         </Field>
+              <Field label="Date">
+                <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value, ...(e.target.value && !invoice ? { due: addDays(e.target.value, cfg.defaultPaymentTermsDays) } : {}) })} />
+              </Field>
+              <Field label={`Due Date${terms > 0 ? ` (${terms} Days)` : ''}`}>
+                <input type="date" required min={f.date} value={f.due} onChange={(e) => set({ due: e.target.value })} />
+              </Field>
         <Field label="Client GSTIN (optional)">
           <input maxLength={15} value={f.gstin} onChange={(e) => set({ gstin: e.target.value.toUpperCase().trim() })} />
         </Field>
@@ -115,93 +239,117 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
             ))}
           </select>
         </Field>
-        <Field label="Currency">
-          <select value={f.currency} onChange={(e) => set({ currency: e.target.value as 'INR' | 'USD' })}>
-            <option value="INR">₹ Indian rupee</option>
-            <option value="USD">$ US dollar (no GST)</option>
-          </select>
-        </Field>
-        {inr && (
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="GST">
-              <select value={f.gst} onChange={(e) => set({ gst: e.target.value })}>
-                {[...new Set([0, 5, 12, 18, 28, gstRate])].sort((a, b) => a - b).map((r) => (
-                  <option key={r} value={r}>
-                    {r ? `${r}%` : 'None'}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="TDS by client">
-              <select value={f.tds} onChange={(e) => set({ tds: e.target.value })}>
-                {[...new Set([0, 1, 2, 5, 10, tdsRate])].sort((a, b) => a - b).map((r) => (
-                  <option key={r} value={r}>
-                    {r ? `${r}%` : 'None'}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            </div>
           </div>
-        )}
-      </div>
-      <datalist id="known-clients">
-        {[...new Set([...state.invoices.map((i) => i.client), ...state.folders.map((x) => x.name)])].map((c) => (
-          <option key={c} value={c} />
-        ))}
-      </datalist>
-
-      <fieldset className="space-y-2">
-        <legend className="mb-2 text-[13px] font-semibold">Items</legend>
-        {items.map((l, i) => {
-          const edit = (p: Partial<typeof l>) => setItems(items.map((x, k) => (k === i ? { ...x, ...p } : x)));
-          return (
-            <div key={l.id} className="flex items-center gap-2">
-              <input required aria-label={`Item ${i + 1} description`} placeholder="Service or product" value={l.description} onChange={(e) => edit({ description: e.target.value })} className={`${inputCls} min-w-0 flex-1`} />
-              <input required type="number" min="0.01" step="0.01" aria-label={`Item ${i + 1} amount before GST`} placeholder="Amount" value={l.amount} onChange={(e) => edit({ amount: e.target.value })} className={`${inputCls} !w-[130px] text-right`} />
-              <button type="button" aria-label={`Remove item ${i + 1}`} disabled={items.length === 1} onClick={() => setItems(items.filter((_, k) => k !== i))} className="text-[#64748b] hover:text-[#dc2626] disabled:invisible">
-                <X className="h-4 w-4" />
+          <div>
+            <h3 className="mb-4 text-[14px] font-semibold">Amount</h3>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Currency">
+                <select value={f.currency} onChange={(e) => set({ currency: e.target.value as 'INR' | 'USD' })}>
+                  <option value="INR">₹ Indian Rupee</option>
+                  <option value="USD">$ US Dollar (no GST)</option>
+                </select>
+              </Field>
+              <Field label="Amount" hint={items.length > 1 ? 'Total of the split record below' : undefined}>
+                <input
+                  readOnly={items.length > 1}
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  placeholder="0.00"
+                  value={items.length > 1 ? subtotal : items[0].amount}
+                  onChange={(e) => setItems([{ ...items[0], amount: e.target.value }])}
+                />
+              </Field>
+              {inr && (
+                <>
+                  <Field label="GST">
+                    <select value={f.gst} onChange={(e) => set({ gst: e.target.value })}>
+                      {rates([0, 5, 12, 18, 28], gstRate, 'Yes')}
+                    </select>
+                  </Field>
+                  <Field label="TDS Includes">
+                    <select value={f.tds} onChange={(e) => set({ tds: e.target.value })}>
+                      {rates([0, 1, 2, 5, 10], tdsRate, 'Yes')}
+                    </select>
+                  </Field>
+                </>
+              )}
+            </div>
+          </div>
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold">Split Record</h3>
+              <button type="button" className={linkBtn} onClick={() => setItems([...items, { id: uid('li'), description: '', amount: '' }])}>
+                + Add
               </button>
             </div>
-          );
-        })}
-        <button type="button" onClick={() => setItems([...items, { id: uid('li'), description: '', amount: '' }])} className="text-[12px] font-medium text-[#004cb6] hover:underline">
-          + Add item
-        </button>
-      </fieldset>
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Payment link (optional)">
-          <input type="url" placeholder="https://" value={f.link} onChange={(e) => set({ link: e.target.value })} />
-        </Field>
-        <Field label="Note on invoice (optional)">
-          <input value={f.notes} onChange={(e) => set({ notes: e.target.value })} />
-        </Field>
-      </div>
-      <AttachmentField value={file} onChange={setFile} label="Attach PO or agreement" />
-
-      <div className="ml-auto max-w-[340px] space-y-1.5 rounded-[10px] bg-[#f8fafc] p-4 text-[13px] tabular-nums">
-        {(
-          [
-            ['Subtotal', subtotal],
-            ...(split.igst ? [[`${f.gstin ? "IGST" : "GST"} ${gstRate}%`, split.igst]] : []),
-            ...(split.cgst ? [[`CGST ${gstRate / 2}%`, split.cgst], [`SGST ${gstRate / 2}%`, split.sgst]] : []),
-          ] as Array<[string, number]>
-        ).map(([k, v]) => (
-          <p key={k} className="flex justify-between">
-            <span className="text-[#475569]">{k}</span> {formatMoney(v, f.currency)}
+            <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+              <Table heads={['Services', 'Amount', 'Action>']}>
+                {items.map((l, i) => {
+                  const edit = (p: Partial<typeof l>) => setItems(items.map((x, k) => (k === i ? { ...x, ...p } : x)));
+                  return (
+                    <tr key={l.id} className="[&>td]:px-4 [&>td]:py-2">
+                      <td>
+                        <input required aria-label={`Service ${i + 1}`} placeholder="Service or product" value={l.description} onChange={(e) => edit({ description: e.target.value })} className={inputCls} />
+                      </td>
+                      <td className="w-[160px]">
+                        <input required type="number" min="0.01" step="0.01" aria-label={`Amount ${i + 1} before GST`} placeholder="0.00" value={l.amount} onChange={(e) => edit({ amount: e.target.value })} className={inputCls} />
+                      </td>
+                      <td className="w-[70px] text-right">
+                        <button type="button" aria-label={`Remove service ${i + 1}`} disabled={items.length === 1} onClick={() => setItems(items.filter((_, k) => k !== i))} className="text-[#475569] hover:text-[#b91c1c] disabled:opacity-40">
+                          <Icon name="delete" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Table>
+            </div>
+          </div>
+          <LinkTable links={links} onAdd={() => setLinking(true)} onRemove={(id) => setLinks(links.filter((l) => l.id !== id))} />
+          <Field label="Remarks">
+            <textarea rows={2} placeholder="Printed on the invoice" value={f.notes} onChange={(e) => set({ notes: e.target.value })} />
+          </Field>
+          <AttachmentField value={file} onChange={setFile} />
+        </div>
+        <aside className={`${card} space-y-4 p-5 xl:sticky xl:top-[97px]`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[14px] font-semibold">{f.no}</span>
+            <Badge label={invoice?.status || 'New'} tone={invoice ? toneForStatus(invoice.status) : 'blue'} />
+          </div>
+          <p className="text-[13px] text-[#475569]">
+            Bill To: <span className="font-medium text-[#0f172a]">{f.client || '—'}</span>
           </p>
-        ))}
-        <p className="flex justify-between border-t border-[#e2e8f0] pt-2 text-[15px] font-bold">
-          <span>Total</span> {formatMoney(total, f.currency)}
-        </p>
-        {tds > 0 && (
-          <p className="flex justify-between text-[#b45309]">
-            <span>You receive after {tdsRate}% TDS</span> {formatINR(total - tds)}
-          </p>
-        )}
+          <Sums
+            rows={[
+              ['Subtotal', m(subtotal)],
+              ...(split.igst ? [[`${f.gstin ? 'IGST' : 'GST'} (${gstRate}%)`, m(split.igst)] as [string, string]] : []),
+              ...(split.cgst ? ([[`CGST (${gstRate / 2}%)`, m(split.cgst)], [`SGST (${gstRate / 2}%)`, m(split.sgst)]] as Array<[string, string]>) : []),
+            ]}
+            total={m(total)}
+          />
+          {tds > 0 && (
+            <p className="flex justify-between text-[12px] text-[#475569]">
+              <span>After {tdsRate}% TDS (- {m(tds)})</span>
+              <span className="font-medium text-[#0f172a]">{m(total - tds)}</span>
+            </p>
+          )}
+        </aside>
       </div>
-      <FormFoot onCancel={onDone} save={invoice ? 'Save changes' : 'Save invoice'} />
+      <FormFoot onCancel={onDone} />
     </form>
+    {linking && (
+      <LinkModal
+        onClose={() => setLinking(false)}
+        onAdd={(l) => {
+          setLinks([...links, { ...l, id: uid('pl') }]);
+          return true;
+        }}
+      />
+    )}
+    </>
   );
 };
 
@@ -241,47 +389,59 @@ const PaymentForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
         </Field>
       )}
       {inv && (
-        <div className="grid grid-cols-3 gap-3 rounded-[8px] bg-[#f8fafc] p-3 text-[13px]">
-          {(
-            [
-              ['Total', inv.totalAmount],
-              ['Received', inv.paidAmount],
-              ['Due', invoiceDue(inv)],
-            ] as Array<[string, number]>
-          ).map(([k, v]) => (
-            <div key={k}>
-              <p className="text-[#64748b]">{k}</p>
-              <p className="font-semibold">{formatMoney(v, inv.currency)}</p>
-            </div>
-          ))}
+        <div className="grid grid-cols-2 gap-3 rounded-[8px] bg-[#f8fafc] p-4 text-[12px]">
+          <div>
+            <p className="text-[#475569]">Invoice Amount</p>
+            <p className="mt-1 text-[16px] font-semibold">{formatMoney(inv.totalAmount, inv.currency)}</p>
+          </div>
+          <div>
+            <p className="text-[#475569]">Previously Received</p>
+            <p className="mt-1 text-[16px] font-semibold text-[#15803d]">{formatMoney(inv.paidAmount, inv.currency)}</p>
+          </div>
         </div>
       )}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label={`Received in bank (${usd ? '$' : '₹'})`}>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label={`Received Payment (${usd ? '$' : '₹'})`}>
           <input type="number" min="0.01" step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
         {usd ? (
-          <Field label="Rate (₹ for $1)">
+          <Field label="Exchange Rate (₹ for $1)">
             <input type="number" min="1" step="0.01" required value={f.rate} onChange={(e) => set({ rate: e.target.value })} />
           </Field>
         ) : (
-          <Field label="TDS kept back by client (₹)" hint="Counts towards the invoice">
+          <Field label="TDS Withheld by Client (If Any)">
             <input type="number" min="0" step="0.01" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
           </Field>
         )}
-        <Field label="Into account">
-          <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
-          </select>
-        </Field>
-        <Field label="Date">
+      </div>
+      <Field label="Receiving Account">
+        <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
+          <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
+        </select>
+      </Field>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Payment Date">
           <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
         </Field>
-        <Field label="UTR / reference (optional)" className="sm:col-span-2">
-          <input value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
+        <Field label="UTR / REF">
+          <input placeholder="Enter UTR" value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
         </Field>
       </div>
-      <FormFoot onCancel={onDone} save={`Record ${formatINR(cash)}`} />
+      {inv && (
+        <div className="space-y-1.5 rounded-[8px] border border-[#e2e8f0] p-3 text-[12px]">
+          <p className="flex justify-between">
+            <span className="text-[#475569]">Net Received in Bank</span>
+            <span className="font-semibold">{formatINR(cash)}</span>
+          </p>
+          <p className="flex justify-between">
+            <span className="text-[#475569]">Balance after this payment</span>
+            <span className="font-semibold">{formatMoney(Math.max(0, round2(invoiceDue(inv) - (Number(f.amount) || 0) - (usd ? 0 : Number(f.tds) || 0))), inv.currency)}</span>
+          </p>
+        </div>
+      )}
+      <button type="submit" className={`${primaryBtn} !h-[38px] w-full`}>
+        Record {formatINR(cash)} Payment
+      </button>
     </form>
   );
 };
@@ -298,69 +458,30 @@ const NumberingForm: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         if (updateInvoiceSettings({ prefix: f.prefix, nextSequence: Number(f.next), defaultPaymentTermsDays: Number(f.terms) })) onDone();
       }}
     >
-      <Field label="Prefix">
+      <Field label="Invoice Prefix">
         <input value={f.prefix} onChange={(e) => setF({ ...f, prefix: e.target.value })} />
       </Field>
-      <Field label="Next number" hint={`Next invoice: ${f.prefix}${f.next}`}>
+      <Field label="Next Sequence #" hint={`Next invoice: ${f.prefix}${f.next}`}>
         <input type="number" min="1" step="1" required value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} />
       </Field>
-      <Field label="Days to pay">
-        <input type="number" min="0" max="365" step="1" required value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })} />
+      <Field label="Default Payment Terms">
+        <select value={f.terms} onChange={(e) => setF({ ...f, terms: e.target.value })}>
+          {[...new Set([0, 7, 15, 30, 45, 60, c.defaultPaymentTermsDays])].sort((a, b) => a - b).map((d) => (
+            <option key={d} value={d}>
+              {d ? `Net ${d} Days` : 'Due on receipt'}
+            </option>
+          ))}
+        </select>
       </Field>
       <FormFoot onCancel={onDone} save="Save" />
     </form>
   );
 };
 
-const Links: React.FC<{ invoice: Invoice }> = ({ invoice }) => {
-  const { addPaymentLink, removePaymentLink, pushToast } = useFinance();
-  const [url, setUrl] = useState('');
-  return (
-    <div className="space-y-2">
-      <p className="text-[12px] font-semibold text-[#475569]">Payment links</p>
-      {invoice.paymentLinks.map((l) => (
-        <div key={l.id} className="flex items-center gap-2 rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[12px]">
-          <span className="min-w-0 flex-1 truncate font-mono text-[#004cb6]">{l.url}</span>
-          <button
-            type="button"
-            aria-label="Copy link"
-            onClick={() =>
-              navigator.clipboard?.writeText(l.url).then(
-                () => pushToast('Link copied', 'info'),
-                () => pushToast('Could not copy. Select the link and copy it.', 'error')
-              )
-            }
-            className="text-[#64748b] hover:text-[#004cb6]"
-          >
-            <Copy className="h-4 w-4" />
-          </button>
-          <button type="button" aria-label="Remove link" onClick={() => removePaymentLink(invoice.id, l.id)} className="text-[#64748b] hover:text-[#dc2626]">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      ))}
-      {invoice.status !== 'Paid' && (
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (addPaymentLink(invoice.id, { url: url.trim(), addedDate: todayISO(), validForDays: 30, status: 'Active' })) setUrl('');
-          }}
-        >
-          <input type="url" required aria-label="New payment link" placeholder="https://" value={url} onChange={(e) => setUrl(e.target.value)} className={inputCls} />
-          <button type="submit" className={`${plainBtn} shrink-0`}>
-            Add link
-          </button>
-        </form>
-      )}
-    </div>
-  );
-};
-
 type View = { kind: 'new' | 'settings' | 'pay' } | { kind: 'detail' | 'edit' | 'payOne'; id: string };
 
 export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreateExternal?: () => void; openId?: string | null; onClearOpenId?: () => void }> = ({ openCreateExternal, onClearCreateExternal, openId, onClearOpenId }) => {
-  const { state, deleteInvoice, setActivePage, setSelectedTxnId } = useFinance();
+  const { state, deleteInvoice, addPaymentLink, removePaymentLink, setActivePage, setSelectedTxnId } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
@@ -368,6 +489,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
   const [status, setStatus] = useState('all');
   const [period, setPeriod] = useState('all');
   const [view, setView] = useState<View | null>(null);
+  const [linking, setLinking] = useState(false);
 
   useEffect(() => {
     if (openCreateExternal) {
@@ -393,169 +515,189 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
   const company = state.companies.find((c) => c.id === inv?.companyId);
   const payments = inv ? state.transactions.filter((t) => t.invoiceId === inv.id) : [];
   const close = () => setView(null);
+  const back = () => setView(inv ? { kind: 'detail', id: inv.id } : null);
+  const paged = usePaged(rows, 10, [search, status, period, state.selectedCompanyId].join('|'));
+  const remove = async (i: Invoice) => {
+    if (await confirm({ title: `Delete ${i.invoiceNo}?`, text: 'This can not be undone.', confirmLabel: 'Delete invoice', danger: true })) if (deleteInvoice(i.id)) close();
+  };
+  const file = (i: Invoice) => invoiceHtml(i, state.companies.find((c) => c.id === i.companyId));
+  const payModal = (
+    <Modal open={view?.kind === 'pay' || (view?.kind === 'payOne' && Boolean(inv))} onClose={close} title="Record Payment" subtitle={inv ? `${inv.invoiceNo} • ${inv.client}` : undefined} maxWidthClass="max-w-[448px]">
+      <PaymentForm key={inv?.id || 'any'} invoice={inv} onDone={close} />
+    </Modal>
+  );
+
+  if (view?.kind === 'new' || (view?.kind === 'edit' && inv)) return <InvoiceForm key={inv?.id || 'new'} invoice={inv} onDone={back} />;
+  if (view?.kind === 'detail' && inv) {
+    const m = (n: number) => formatMoney(n, inv.currency);
+    const tax = gstSplit(inv.gstAmount, company?.gstin, inv.clientGstin);
+    return (
+      <div className="space-y-6">
+        <PageHead title={inv.invoiceNo} onBack={close} chips={<Badge label={inv.status} tone={toneForStatus(inv.status)} />}>
+          <button type="button" className={dangerBtn} onClick={() => void remove(inv)}>
+            <Icon name="delete" /> Delete
+          </button>
+          <button type="button" className={plainBtn} onClick={() => setView({ kind: 'edit', id: inv.id })}>
+            <Icon name="edit" /> Edit
+          </button>
+          <button type="button" className={plainBtn} onClick={() => void saveFile(`${inv.invoiceNo.replace(/[^\w-]+/g, '-')}.html`, file(inv))}>
+            <Download className="h-4 w-4" /> Download
+          </button>
+          <button type="button" className={plainBtn} onClick={() => printInvoice(file(inv))}>
+            <Printer className="h-4 w-4" /> Print / PDF
+          </button>
+          {inv.status !== 'Paid' && (
+            <button type="button" className={primaryBtn} onClick={() => setView({ kind: 'payOne', id: inv.id })}>
+              Record Payment
+            </button>
+          )}
+        </PageHead>
+        <div className="grid items-start gap-6 xl:grid-cols-[1fr_300px]">
+          <div className="min-w-0 space-y-6">
+            <Section title="Invoice Info">
+              <Facts items={[['Client', inv.client], ['Client GSTIN', inv.clientGstin], ['Billed By', company?.name], ['Currency', inv.currency], ['Date', formatDisplayDate(inv.date)], ['Due Date', formatDisplayDate(inv.dueDate)], ['Client Address', inv.clientAddress], ['Remarks', inv.notes]]} />
+            </Section>
+            <Section title="Split Record">
+              <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+                <Table heads={['Services', 'Amount>']}>
+                  {inv.lineItems.map((l) => (
+                    <tr key={l.id}>
+                      <td className="px-4 py-3">{l.description}</td>
+                      <td className="px-4 py-3 text-right font-medium">{m(l.amount)}</td>
+                    </tr>
+                  ))}
+                </Table>
+              </div>
+            </Section>
+            <Section title="Payments Received">
+              <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+                <Table heads={['Date', 'Account', 'UTR / REF', 'TDS>', 'Amount>']}>
+                  {payments.map((t) => (
+                    <tr
+                      key={t.id}
+                      className={rowCls}
+                      onClick={() => {
+                        setSelectedTxnId(t.id);
+                        setActivePage('transactions');
+                      }}
+                    >
+                      <td className="whitespace-nowrap">{formatDisplayDate(t.date)}</td>
+                      <td>{state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
+                      <td>{t.utr || '—'}</td>
+                      <td className="text-right">{t.tdsAmount ? formatINR(t.tdsAmount) : '—'}</td>
+                      <td className="whitespace-nowrap text-right font-medium text-[#15803d]">+ {formatINR(t.amount)}</td>
+                    </tr>
+                  ))}
+                  {!payments.length && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-4 text-center text-[#64748b]">
+                        No payment received yet.
+                      </td>
+                    </tr>
+                  )}
+                </Table>
+              </div>
+            </Section>
+            <Section>
+              <LinkTable links={inv.paymentLinks} onAdd={inv.status !== 'Paid' ? () => setLinking(true) : undefined} onRemove={(id) => removePaymentLink(inv.id, id)} />
+            </Section>
+            {inv.attachmentName && (
+              <Section title="Attached File">
+                <AttachmentView name={inv.attachmentName} id={inv.attachmentId} />
+              </Section>
+            )}
+          </div>
+          <aside className={`${card} space-y-4 p-5`}>
+            <p className="text-[13px] text-[#475569]">
+              Bill To: <span className="font-medium text-[#0f172a]">{inv.client}</span>
+            </p>
+            <Sums
+              rows={[
+                ['Subtotal', m(inv.subtotal)],
+                ...(tax.igst ? [[`${inv.clientGstin ? 'IGST' : 'GST'} (${inv.gstRate}%)`, m(tax.igst)] as [string, string]] : []),
+                ...(tax.cgst ? ([[`CGST (${inv.gstRate / 2}%)`, m(tax.cgst)], [`SGST (${inv.gstRate / 2}%)`, m(tax.sgst)]] as Array<[string, string]>) : []),
+              ]}
+              total={m(inv.totalAmount)}
+            />
+            <Facts cols="grid-cols-2" items={[['Received', m(inv.paidAmount)], ['Due', m(invoiceDue(inv))]]} />
+          </aside>
+        </div>
+        {payModal}
+        {linking && <LinkModal onClose={() => setLinking(false)} onAdd={(l) => addPaymentLink(inv.id, l)} />}
+      </div>
+    );
+  }
+
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
-          <SearchBox label="Search invoices" value={search} onChange={setSearch} />
-          <FilterSelect label="Status" value={status} onChange={setStatus} options={[['all', 'All status'], ['Pending', 'Pending'], ['Partially Paid', 'Partially Paid'], ['Overdue', 'Overdue'], ['Paid', 'Paid']]} />
-          <PeriodSelect value={period} onChange={setPeriod} className="h-[36px] !py-0" />
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button type="button" aria-label="Invoice settings" onClick={() => setView({ kind: 'settings' })} className={`${plainBtn} !px-2.5`}>
-            <Settings className="h-4 w-4" />
-          </button>
-          <button type="button" className={plainBtn} onClick={() => exportCsv('invoices', ['Invoice', 'Date', 'Due', 'Client', 'Client GSTIN', 'Currency', 'Subtotal', 'GST', 'Total', 'Received', 'Due amount', 'Status'], rows.map((i) => [i.invoiceNo, i.date, i.dueDate, i.client, i.clientGstin || '', i.currency, i.subtotal, i.gstAmount, i.totalAmount, i.paidAmount, invoiceDue(i), i.status]))}>
-            <Download className="h-4 w-4" /> Export
-          </button>
-          <button type="button" onClick={() => setView({ kind: 'pay' })} className={plainBtn}>
-            Record Payment
-          </button>
-          <button type="button" onClick={() => setView({ kind: 'new' })} className={primaryBtn}>
-            <Plus className="h-4 w-4" /> Create New
-          </button>
-        </div>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Tile label="Invoiced" value={formatINR(sum((i) => i.totalAmount))} />
-        <Tile label="Collected" value={formatINR(sum((i) => i.paidAmount))} color="text-[#16a34a]" />
-        <Tile label="Still to collect" value={formatINR(sum(invoiceDue))} />
-        <Tile label="Overdue" value={formatINR(sum((i) => (i.status === 'Overdue' ? invoiceDue(i) : 0)))} color="text-[#dc2626]" />
-      </div>
-      {inScope.some((i) => i.currency === 'USD') && <p className="-mt-3 text-[12px] text-[#64748b]">Dollar invoices are counted at ₹{state.organization.usdInrRate} for $1. Change the rate in Settings.</p>}
-
-      <Table
-        className={card}
-        heads={['Invoice', 'Client', 'Due date', 'Status', 'Total / due>', '>']}
-        empty={!rows.length && (mine.length ? <EmptyState title="No invoice matches" text="Try another search or filter." /> : <EmptyState title="No invoices yet" text="Create one, then record each payment against it." action={{ label: 'Create invoice', onClick: () => setView({ kind: 'new' }) }} />)}
-      >
-        {rows.map((i) => (
-          <tr key={i.id} onClick={() => setView({ kind: 'detail', id: i.id })} className="cursor-pointer hover:bg-[#f8fafc]">
-            <td className="whitespace-nowrap px-5 py-4">
-              <p className="font-semibold text-[#004cb6]">{i.invoiceNo}</p>
-              <p className="text-[11px] text-[#64748b]">{formatDisplayDate(i.date)}</p>
-            </td>
-            <td className="px-5 py-4 font-medium">{i.client}</td>
-            <td className={`whitespace-nowrap px-5 py-4 ${i.status === 'Overdue' ? 'font-medium text-[#dc2626]' : 'text-[#475569]'}`}>{formatDisplayDate(i.dueDate)}</td>
-            <td className="px-5 py-4">
-              <Badge label={i.status} tone={toneForStatus(i.status)} />
-            </td>
-            <td className="whitespace-nowrap px-5 py-4 text-right">
-              <p className="font-semibold">{formatMoney(i.totalAmount, i.currency)}</p>
-              <p className={`text-[11px] ${invoiceDue(i) ? 'text-[#dc2626]' : 'text-[#16a34a]'}`}>Due {formatMoney(invoiceDue(i), i.currency)}</p>
-            </td>
-            <td className="whitespace-nowrap px-5 py-4 text-right" onClick={(e) => e.stopPropagation()}>
-              {i.status !== 'Paid' ? (
-                <button type="button" onClick={() => setView({ kind: 'payOne', id: i.id })} className="rounded-[6px] border border-[#bfdbfe] bg-[#eff6ff] px-3 py-1 text-[12px] font-medium text-[#004cb6] hover:bg-[#dbeafe]">
-                  Record Pay
-                </button>
-              ) : (
-                <button type="button" onClick={() => setView({ kind: 'detail', id: i.id })} className="text-[12px] font-medium text-[#475569] hover:underline">
-                  View
-                </button>
-              )}
-            </td>
-          </tr>
-        ))}
-      </Table>
-
-      <Modal open={view?.kind === 'new' || (view?.kind === 'edit' && Boolean(inv))} onClose={close} title={view?.kind === 'edit' ? `Edit ${inv?.invoiceNo}` : 'New invoice'} maxWidthClass="max-w-[860px]">
-        <InvoiceForm key={inv?.id || 'new'} invoice={inv} onDone={close} />
-      </Modal>
-      <Modal open={view?.kind === 'pay' || (view?.kind === 'payOne' && Boolean(inv))} onClose={close} title="Record invoice payment" subtitle={inv ? `${inv.invoiceNo} • ${inv.client}` : undefined}>
-        <PaymentForm key={inv?.id || 'any'} invoice={inv} onDone={close} />
-      </Modal>
-      <Modal open={view?.kind === 'settings'} onClose={close} title="Invoice settings">
-        <NumberingForm onDone={close} />
-      </Modal>
-      <Modal open={view?.kind === 'detail' && Boolean(inv)} onClose={close} title={inv?.invoiceNo || ''} subtitle={inv ? `${inv.client} • ${company?.name || ''}` : undefined}>
-        {inv && (
-          <div className="space-y-5 text-[13px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge label={inv.status} tone={toneForStatus(inv.status)} />
-              <span className="text-[#475569]">
-                {formatDisplayDate(inv.date)} • Due {formatDisplayDate(inv.dueDate)}
-              </span>
-            </div>
-            <div className="divide-y divide-[#e2e8f0] rounded-[8px] border border-[#e2e8f0] tabular-nums">
-              {inv.lineItems.map((l) => (
-                <div key={l.id} className="flex justify-between gap-4 px-4 py-2.5">
-                  <span>{l.description}</span>
-                  <span className="shrink-0 font-medium">{formatMoney(l.amount, inv.currency)}</span>
-                </div>
-              ))}
-              <div className="space-y-1 bg-[#f8fafc] px-4 py-3">
-                {(
-                  [
-                    ['Subtotal', inv.subtotal],
-                    ...(inv.gstAmount ? [[`GST ${inv.gstRate}%`, inv.gstAmount]] : []),
-                    ['Total', inv.totalAmount],
-                    ['Received', inv.paidAmount],
-                    ['Due', invoiceDue(inv)],
-                  ] as Array<[string, number]>
-                ).map(([k, v]) => (
-                  <p key={k} className={`flex justify-between ${k === 'Total' || k === 'Due' ? 'font-bold' : k === 'Received' ? 'text-[#16a34a]' : ''}`}>
-                    <span>{k}</span> {formatMoney(v, inv.currency)}
-                  </p>
-                ))}
-              </div>
-            </div>
-            {payments.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-[12px] font-semibold text-[#475569]">Payments received</p>
-                {payments.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => {
-                      close();
-                      setSelectedTxnId(t.id);
-                      setActivePage('transactions');
-                    }}
-                    className="flex w-full justify-between rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-left hover:bg-[#f8fafc]"
-                  >
-                    <span>
-                      {formatDisplayDate(t.date)} • {state.accounts.find((a) => a.id === t.accountId)?.displayName}
-                    </span>
-                    <span className="font-semibold">
-                      {formatINR(t.amount)}
-                      {t.tdsAmount ? ` + ${formatINR(t.tdsAmount)} TDS` : ''}
-                    </span>
+    <div className="space-y-5">
+      <Toolbar label="Search invoices" search={search} onSearch={setSearch}>
+        <FilterSelect label="Status" value={status} onChange={setStatus} options={[['all', 'All Status'], ['Pending', 'Pending'], ['Partially Paid', 'Partially Paid'], ['Overdue', 'Overdue'], ['Paid', 'Paid']]} />
+        <MonthPager value={period} onChange={setPeriod} />
+        <button type="button" aria-label="Invoice settings" title="Invoice settings" onClick={() => setView({ kind: 'settings' })} className={`${plainBtn} !px-2.5`}>
+          <Settings className="h-4 w-4" />
+        </button>
+        <button type="button" aria-label="Export invoices" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('invoices', ['Invoice', 'Date', 'Due', 'Client', 'Client GSTIN', 'Currency', 'Subtotal', 'GST', 'Total', 'Received', 'Due amount', 'Status'], rows.map((i) => [i.invoiceNo, i.date, i.dueDate, i.client, i.clientGstin || '', i.currency, i.subtotal, i.gstAmount, i.totalAmount, i.paidAmount, invoiceDue(i), i.status]))}>
+          <Download className="h-4 w-4" />
+        </button>
+        <button type="button" onClick={() => setView({ kind: 'pay' })} className={plainBtn}>
+          Record Payment
+        </button>
+        <button type="button" onClick={() => setView({ kind: 'new' })} className={primaryBtn}>
+          <Plus className="h-4 w-4" /> Create New
+        </button>
+      </Toolbar>
+      <Strip
+        items={[
+          { label: 'Total Invoiced', value: formatINR(sum((i) => i.totalAmount)) },
+          { label: 'Collected Amount', value: formatINR(sum((i) => i.paidAmount)), color: 'text-[#15803d]' },
+          { label: 'Outstanding Receivables', value: formatINR(sum(invoiceDue)), color: 'text-[#b45309]' },
+          { label: 'Overdue Invoices', value: formatINR(sum((i) => (i.status === 'Overdue' ? invoiceDue(i) : 0))), color: 'text-[#b91c1c]' },
+        ]}
+      />
+      <div className={`${card} overflow-hidden`}>
+        <Table
+          heads={['Invoice No.', 'Client', 'Due Date', 'Status', 'Total / Due', 'Action>']}
+          empty={!rows.length && (mine.length ? <EmptyState title="No invoice matches" text="Try another month, search or status." /> : <EmptyState title="No invoices yet" text="Create one, then record each payment against it." action={{ label: 'Create New', onClick: () => setView({ kind: 'new' }) }} />)}
+        >
+          {paged.shown.map((i) => (
+            <tr key={i.id} onClick={() => setView({ kind: 'detail', id: i.id })} className={rowCls}>
+              <td className="whitespace-nowrap">
+                <Two a={i.invoiceNo} b={formatDisplayDate(i.date)} />
+              </td>
+              <td className="font-medium">{i.client}</td>
+              <td className="whitespace-nowrap">{formatDisplayDate(i.dueDate)}</td>
+              <td>
+                <Badge label={i.status} tone={toneForStatus(i.status)} />
+              </td>
+              <td className="whitespace-nowrap">
+                <p className="font-medium">{formatMoney(i.totalAmount, i.currency)}</p>
+                <p className={`mt-1 ${invoiceDue(i) ? 'text-[#b91c1c]' : 'text-[#15803d]'}`}>{invoiceDue(i) ? `Due ${formatMoney(invoiceDue(i), i.currency)}` : 'Fully paid'}</p>
+              </td>
+              <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
+                {i.status !== 'Paid' && (
+                  <button type="button" onClick={() => setView({ kind: 'payOne', id: i.id })} className={`${rowBtn} mr-2`}>
+                    Record Payment
                   </button>
-                ))}
-              </div>
-            )}
-            <Links invoice={inv} />
-            {inv.attachmentName && <AttachmentView name={inv.attachmentName} id={inv.attachmentId} />}
-            <div className="flex flex-wrap justify-end gap-2 border-t border-[#e2e8f0] pt-4">
-              <button
-                type="button"
-                className={dangerBtn}
-                onClick={async () => {
-                  if (await confirm({ title: `Delete ${inv.invoiceNo}?`, text: 'This can not be undone.', confirmLabel: 'Delete invoice', danger: true })) if (deleteInvoice(inv.id)) close();
-                }}
-              >
-                <Trash2 className="h-4 w-4" /> Delete
-              </button>
-              <button type="button" className={plainBtn} onClick={() => setView({ kind: 'edit', id: inv.id })}>
-                <Pencil className="h-4 w-4" /> Edit
-              </button>
-              <button type="button" className={plainBtn} onClick={() => void saveFile(`${inv.invoiceNo.replace(/[^\w-]+/g, '-')}.html`, invoiceHtml(inv, company))}>
-                <Download className="h-4 w-4" /> Download
-              </button>
-              <button type="button" className={plainBtn} onClick={() => printInvoice(invoiceHtml(inv, company))}>
-                <Printer className="h-4 w-4" /> Print / PDF
-              </button>
-              {inv.status !== 'Paid' && (
-                <button type="button" className={primaryBtn} onClick={() => setView({ kind: 'payOne', id: inv.id })}>
-                  Record payment
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+                )}
+                <RowMenu
+                  label={`Actions for ${i.invoiceNo}`}
+                  items={[
+                    { label: 'View', onClick: () => setView({ kind: 'detail', id: i.id }) },
+                    { label: 'Edit', onClick: () => setView({ kind: 'edit', id: i.id }) },
+                    { label: 'Print / PDF', onClick: () => printInvoice(file(i)) },
+                    { label: 'Delete', danger: true, onClick: () => void remove(i) },
+                  ]}
+                />
+              </td>
+            </tr>
+          ))}
+        </Table>
+        <Pager p={paged} noun="invoices" />
+      </div>
+      {payModal}
+      <Modal open={view?.kind === 'settings'} onClose={close} title="Invoice Settings" maxWidthClass="max-w-[448px]">
+        <NumberingForm onDone={close} />
       </Modal>
     </div>
   );

@@ -1,33 +1,33 @@
 import React, { useState } from 'react';
-import { Download, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { ADMIN_ROLE_ID, useFinance, type PermissionKey } from '../../context/FinanceContext';
 import type { Company, UserItem } from '../../types/finance';
-import { formatDateTime, formatINR, todayISO } from '../../utils/format';
-import { readBackup, restoreBackup, saveFile } from '../../lib/platform';
+import { formatDateTime } from '../../utils/format';
 import { CompanyFields, checkCompany, emptyCompany, type CompanyDraft } from '../forms/CompanyFields';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { EmptyState, Field, FilterSelect, FormFoot, SearchBox, Table, card, plainBtn, primaryBtn, useConfirm, useExport } from '../ui/Kit';
+import { Icon } from '../ui/Icon';
+import { EmptyState, Field, FilterSelect, FormFoot, PageHead, Pager, SearchBox, Table, Toggle, Two, card, linkBtn, plainBtn, primaryBtn, rowBtn, useConfirm, useExport, usePaged } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 type Tab = 'org' | 'withdraw' | 'users' | 'roles' | 'audit' | 'notifications';
 const TABS: Array<[Tab, string]> = [
-  ['org', 'Organization & Companies'],
-  ['withdraw', 'Withdraw Limit'],
+  ['org', 'Organization Profile'],
+  ['withdraw', 'Withdrawal Policy'],
   ['users', 'Users & Access'],
   ['roles', 'Role Permissions'],
   ['audit', 'Audit Logs'],
   ['notifications', 'Notifications'],
 ];
-const PERMS: Array<[PermissionKey, string]> = [
-  ['dashboard', 'Dashboard'],
-  ['transactions', 'Txns'],
-  ['invoices', 'Invoices'],
-  ['banking', 'Banking'],
-  ['borrowLend', 'Borrow/Lend'],
-  ['employeeLoans', 'Emp Loans'],
-  ['withdrawals', 'Withdraw'],
-  ['taxes', 'Taxes'],
-  ['settings', 'Settings'],
+const PERMS: Array<[PermissionKey, string, string]> = [
+  ['dashboard', 'Dashboard', 'See totals, charts and balances'],
+  ['transactions', 'Transactions', 'View, add, import, edit and delete entries'],
+  ['invoices', 'Invoices', 'Create invoices, record payments and add links'],
+  ['banking', 'Banking', 'Manage accounts, ledgers and transfers'],
+  ['borrowLend', 'Borrow & Lend', 'Create facilities and record settlements'],
+  ['employeeLoans', 'Employee Loans', 'Give loans and record recovery'],
+  ['withdrawals', 'Withdrawals', 'Record partner withdrawals'],
+  ['taxes', 'Taxes', 'View GST and TDS'],
+  ['settings', 'Settings', 'Change organization, users and roles'],
 ];
 
 const CompanyForm: React.FC<{ company?: Company; onDone: () => void }> = ({ company, onDone }) => {
@@ -44,7 +44,7 @@ const CompanyForm: React.FC<{ company?: Company; onDone: () => void }> = ({ comp
       }}
     >
       <CompanyFields value={c} onChange={setC} />
-      <FormFoot onCancel={onDone} save="Save company" />
+      <FormFoot onCancel={onDone} save="Save" />
     </form>
   );
 };
@@ -81,7 +81,7 @@ const PersonForm: React.FC<{ user?: UserItem; onDone: () => void }> = ({ user, o
             ))}
           </select>
         </Field>
-        <Field label="Opens on" className="sm:col-span-2" hint="The company shown first when this person signs in">
+        <Field label="Company Access" className="sm:col-span-2" >
           <select value={f.scope} onChange={(e) => set({ scope: e.target.value })}>
             <option value="all">All companies</option>
             {state.companies.map((c) => (
@@ -92,8 +92,8 @@ const PersonForm: React.FC<{ user?: UserItem; onDone: () => void }> = ({ user, o
           </select>
         </Field>
       </div>
-      {!user && <p className="rounded-[8px] bg-[#eff6ff] p-3 text-[12px] text-[#1e40af]">No email is sent. They sign in with this email in this same browser, because data is stored only here.</p>}
-      <FormFoot onCancel={onDone} save={user ? 'Save' : 'Add person'} />
+      {!user && <p className="text-[12px] text-[#475569]">They sign in on this computer with this email and choose their own password the first time.</p>}
+      <FormFoot onCancel={onDone} save={user ? 'Save' : 'Invite User'} />
     </form>
   );
 };
@@ -113,72 +113,105 @@ export const SettingsPage: React.FC = () => {
   const [auditModule, setAuditModule] = useState('all');
   const modules = [...new Set(state.auditLogs.map((l) => l.module))].sort();
   const q = auditQuery.trim().toLowerCase();
+  const [managing, setManaging] = useState<string | null>(null);
   const logs = state.auditLogs.filter((l) => (auditModule === 'all' || l.module === auditModule) && (!q || `${l.actor} ${l.action} ${l.details}`.toLowerCase().includes(q)));
 
+  const paged = usePaged(logs, 12, `${q}|${auditModule}`);
+  const managed = state.roles.find((r) => r.id === managing);
+  const head = (title: string, sub?: string, right?: React.ReactNode) => (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-6 py-4">
+      <div>
+        <h2 className="text-[16px] font-semibold">{title}</h2>
+        {sub && <p className="mt-0.5 text-[12px] text-[#475569]">{sub}</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">{right}</div>
+    </div>
+  );
+  const sw = (k: 'requireFounderApproval' | 'pausePayoutOnOverLimit' | 'overLimitAlertGate' | 'nearLimitAlert80', t: string, d: string) => (
+    <div className="flex items-center justify-between gap-4 rounded-[8px] border border-[#e2e8f0] p-4">
+      <div>
+        <p className="text-[13px] font-medium">{t}</p>
+        <p className="mt-0.5 text-[12px] text-[#475569]">{d}</p>
+      </div>
+      <Toggle label={t} on={policy[k]} onChange={() => setPolicy({ ...policy, [k]: !policy[k] })} />
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
-      <div role="tablist" aria-label="Settings sections" className="flex flex-wrap gap-2 border-b border-[#e2e8f0] pb-3">
+    <div className="grid items-start gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <nav aria-label="Settings sections" className="flex gap-1 overflow-x-auto lg:flex-col">
         {TABS.map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`rounded-[8px] border px-3.5 py-2 text-[13px] font-medium ${tab === id ? 'border-[#004cb6] bg-[#004cb6] text-white' : 'border-[#e2e8f0] bg-white text-[#475569] hover:bg-[#f8fafc]'}`}>
+          <button
+            key={id}
+            type="button"
+            aria-current={tab === id ? 'page' : undefined}
+            onClick={() => {
+              setTab(id);
+              setManaging(null);
+            }}
+            className={`whitespace-nowrap rounded-[8px] px-3 py-2 text-left text-[14px] font-medium ${tab === id ? 'bg-[#e0e7ff66] text-[#004cb6]' : 'text-[#475569] hover:bg-[#f8fafc]'}`}
+          >
             {label}
           </button>
         ))}
-      </div>
-
-      {tab === 'org' && (
-        <div className="space-y-6">
-          <form
-            className={`${card} p-6`}
-            onSubmit={(e) => {
-              e.preventDefault();
-              updateOrganization({ orgName: org.orgName.trim(), financialYearCycle: org.fy, booksBeginningFrom: org.books, numberingFormat: org.numbering, usdInrRate: Number(org.rate) || 0 });
-            }}
-          >
-            <h2 className="text-[16px] font-semibold">Organization</h2>
-            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <Field label="Organization name">
-                <input required value={org.orgName} onChange={(e) => setOrg({ ...org, orgName: e.target.value })} />
-              </Field>
-              <Field label="Financial year">
-                <select value={org.fy} onChange={(e) => setOrg({ ...org, fy: e.target.value })}>
-                  <option>April 1 – March 31</option>
-                  <option>January 1 – December 31</option>
-                </select>
-              </Field>
-              <Field label="Books start from">
-                <input type="date" required value={org.books} onChange={(e) => setOrg({ ...org, books: e.target.value })} />
-              </Field>
-              <Field label="Number style">
-                <select value={org.numbering} onChange={(e) => setOrg({ ...org, numbering: e.target.value as typeof org.numbering })}>
-                  <option value="indian">Lakhs and crores (1,42,85,000)</option>
-                  <option value="international">Millions (14,285,000)</option>
-                </select>
-              </Field>
-              <Field label="1 US dollar in ₹" hint="Values open dollar invoices. Each payment keeps its own rate.">
-                <input type="number" min="1" step="0.01" required value={org.rate} onChange={(e) => setOrg({ ...org, rate: e.target.value })} />
-              </Field>
-            </div>
-            <div className="mt-4 flex justify-end">
-              <button type="submit" className={primaryBtn}>
-                Save organization
-              </button>
-            </div>
-          </form>
-          <div className={`${card} p-6`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-[16px] font-semibold">Companies ({state.companies.length})</h2>
-              <button type="button" onClick={() => setCompany('new')} className={primaryBtn}>
-                <Plus className="h-4 w-4" /> Add Company
-              </button>
-            </div>
-            <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {state.companies.map((c) => (
-                <div key={c.id} className="rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-semibold">{c.legalName}</p>
-                    <span className="flex shrink-0 gap-2 text-[#64748b]">
-                      <button type="button" aria-label={`Edit ${c.name}`} onClick={() => setCompany(c)} className="hover:text-[#004cb6]">
-                        <Pencil className="h-4 w-4" />
+      </nav>
+      <div className="min-w-0 space-y-6">
+        {tab === 'org' && (
+          <>
+            <form
+              className={card}
+              onSubmit={(e) => {
+                e.preventDefault();
+                updateOrganization({ orgName: org.orgName.trim(), financialYearCycle: org.fy, booksBeginningFrom: org.books, numberingFormat: org.numbering, usdInrRate: Number(org.rate) || 0 });
+              }}
+            >
+              {head('Organization Profile', undefined, <button type="submit" className={primaryBtn}>Save Changes</button>)}
+              <div className="grid gap-4 p-6 sm:grid-cols-2">
+                <Field label="Organization Name">
+                  <input required value={org.orgName} onChange={(e) => setOrg({ ...org, orgName: e.target.value })} />
+                </Field>
+                <Field label="Primary Currency">
+                  <input readOnly value="INR (₹) — Indian Rupee" />
+                </Field>
+                <Field label="Financial Year Cycle">
+                  <select value={org.fy} onChange={(e) => setOrg({ ...org, fy: e.target.value })}>
+                    <option>April 1 – March 31</option>
+                    <option>January 1 – December 31</option>
+                  </select>
+                </Field>
+                <Field label="Numbering Format">
+                  <select value={org.numbering} onChange={(e) => setOrg({ ...org, numbering: e.target.value as typeof org.numbering })}>
+                    <option value="indian">Indian Lakhs / Crores (₹ 1,42,85,000)</option>
+                    <option value="international">International Millions (₹ 14,285,000)</option>
+                  </select>
+                </Field>
+                <Field label="Books Beginning From">
+                  <input type="date" required value={org.books} onChange={(e) => setOrg({ ...org, books: e.target.value })} />
+                </Field>
+                <Field label="USD Rate (₹ for $1)" hint="Values open dollar invoices">
+                  <input type="number" min="1" step="0.01" required value={org.rate} onChange={(e) => setOrg({ ...org, rate: e.target.value })} />
+                </Field>
+              </div>
+            </form>
+            <section className={card}>
+              {head(
+                `Companies (${state.companies.length})`,
+                undefined,
+                <button type="button" onClick={() => setCompany('new')} className={primaryBtn}>
+                  <Plus className="h-4 w-4" /> Add Company
+                </button>
+              )}
+              <div className="divide-y divide-[#e2e8f0]">
+                {state.companies.map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+                    <div>
+                      <p className="text-[14px] font-medium">{c.legalName}</p>
+                      <p className="mt-0.5 text-[12px] text-[#475569]">{[c.entityType, c.state, c.pan && `PAN ${c.pan}`].filter(Boolean).join(' • ')}</p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <Badge label={c.gstin ? `GSTIN: ${c.gstin}` : 'No GSTIN'} tone={c.gstin ? 'blue' : 'slate'} />
+                      <button type="button" onClick={() => setCompany(c)} className={rowBtn}>
+                        Edit
                       </button>
                       <button
                         type="button"
@@ -186,222 +219,195 @@ export const SettingsPage: React.FC = () => {
                         onClick={async () => {
                           if (await confirm({ title: `Delete ${c.name}?`, text: 'Only a company with no accounts or entries can be deleted.', confirmLabel: 'Delete company', danger: true })) deleteCompany(c.id);
                         }}
-                        className="hover:text-[#dc2626]"
+                        className="text-[#475569] hover:text-[#b91c1c]"
                       >
-                        <Trash2 className="h-4 w-4" />
+                        <Icon name="delete" />
                       </button>
-                    </span>
+                    </div>
                   </div>
-                  <p className="mt-0.5 text-[12px] text-[#64748b]">{[c.entityType, c.state].filter(Boolean).join(' • ')}</p>
-                  <div className="mt-3 space-y-1 font-mono text-[12px] text-[#334155]">
-                    <p>GSTIN: {c.gstin || '—'}</p>
-                    <p>PAN: {c.pan || '—'}</p>
-                    {c.tan && <p>TAN: {c.tan}</p>}
+                ))}
+              </div>
+            </section>
+          </>
+        )}
+
+        {tab === 'withdraw' && (
+          <form
+            className={card}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const { limit, ...rest } = policy;
+              updateWithdrawalPolicy({ ...rest, globalMonthlyLimit: Number(limit) || 0 });
+            }}
+          >
+            {head('Withdrawal Policy & Alert Thresholds', 'A partner with an own limit keeps it.', <button type="submit" className={primaryBtn}>Save Policy</button>)}
+            <div className="space-y-5 p-6">
+              <Field label="Global Monthly Limit per Partner (₹)" className="max-w-[320px]">
+                <input type="number" min="1" required value={policy.limit} onChange={(e) => setPolicy({ ...policy, limit: e.target.value })} />
+              </Field>
+              <div className="grid gap-4 md:grid-cols-2">
+                {sw('requireFounderApproval', 'Founder approval over limit', 'The request waits until it is approved')}
+                {sw('pausePayoutOnOverLimit', 'Pause payout over limit', 'No money moves until it is approved')}
+                {sw('overLimitAlertGate', 'Alert when limit is crossed', 'Adds a notification for the team')}
+                {sw('nearLimitAlert80', 'Alert at 80% of limit', 'Adds a notification before the limit')}
+              </div>
+            </div>
+          </form>
+        )}
+
+        {tab === 'users' && (
+          <section className={`${card} overflow-hidden`}>
+            {head(
+              'Users & Access',
+              undefined,
+              <button type="button" onClick={() => setPerson('new')} className={primaryBtn}>
+                <Plus className="h-4 w-4" /> Invite User
+              </button>
+            )}
+            <Table heads={['User', 'Role', 'Company', 'Status', 'Action>']}>
+              {state.users.map((u) => (
+                <tr key={u.id} className="[&>td]:px-4 [&>td]:py-3">
+                  <td>
+                    <Two a={u.name} b={u.email} />
+                  </td>
+                  <td className="font-medium">{u.role}</td>
+                  <td>{state.companies.find((c) => c.id === u.companyScope)?.name || 'All Companies'}</td>
+                  <td>
+                    <Badge label={u.status} tone={toneForStatus(u.status)} />
+                  </td>
+                  <td className="whitespace-nowrap text-right">
+                    <button type="button" onClick={() => setPerson(u)} className={linkBtn}>
+                      Edit
+                    </button>
+                    {u.id !== state.currentUser.id ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (await confirm({ title: `Remove access for ${u.name}?`, text: 'They can no longer sign in. Entries they made stay.', confirmLabel: 'Remove Access', danger: true })) removeUser(u.id);
+                        }}
+                        className="ml-4 text-[12px] font-medium text-[#b91c1c] hover:underline"
+                      >
+                        Remove Access
+                      </button>
+                    ) : (
+                      <span className="ml-4 text-[#475569]">You</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </section>
+        )}
+
+        {tab === 'roles' && !managed && (
+          <section className={card}>
+            {head(
+              'Role Permissions Matrix',
+              undefined,
+              <button type="button" onClick={() => setRole({ name: '', description: '', copy: state.roles[state.roles.length - 1]?.id || '' })} className={primaryBtn}>
+                <Plus className="h-4 w-4" /> New Role
+              </button>
+            )}
+            <div className="divide-y divide-[#e2e8f0]">
+              {state.roles.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-4 px-6 py-4">
+                  <div>
+                    <p className="flex items-center gap-2 text-[14px] font-medium">
+                      {r.name} <Badge label={`${state.users.filter((u) => u.role === r.name).length} users`} />
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-[#475569]">{r.description}</p>
                   </div>
+                  <button type="button" onClick={() => setManaging(r.id)} className={rowBtn}>
+                    Manage
+                  </button>
                 </div>
               ))}
             </div>
-          </div>
-          <div className={`${card} p-6`}>
-            <h2 className="text-[16px] font-semibold">Backup</h2>
-            <p className="mt-1 text-[13px] text-[#475569]">All data is stored in this browser. Clearing browser data deletes it, so keep a backup file.</p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <button type="button" className={plainBtn} onClick={() => void saveFile(`balanceos-backup-${todayISO()}.json`, readBackup())}>
-                <Download className="h-4 w-4" /> Download backup
-              </button>
-              <label className={`${plainBtn} cursor-pointer focus-within:border-[#004cb6]`}>
-                Restore backup
-                <input
-                  type="file"
-                  accept=".json"
-                  className="visually-hidden"
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (!file || !(await confirm({ title: 'Restore this backup?', text: 'It replaces everything stored in this browser now.', confirmLabel: 'Restore', danger: true }))) return;
-                    const bad = restoreBackup(await file.text());
-                    if (bad) pushToast(bad, 'error');
-                    else window.location.reload();
+          </section>
+        )}
+        {tab === 'roles' && managed && (
+          <>
+            <PageHead title={managed.name} sub={managed.description} onBack={() => setManaging(null)}>
+              {managed.id !== ADMIN_ROLE_ID && !state.users.some((u) => u.role === managed.name) && (
+                <button
+                  type="button"
+                  className={plainBtn}
+                  onClick={async () => {
+                    if (await confirm({ title: `Delete ${managed.name}?`, text: 'No one uses this role now.', confirmLabel: 'Delete role', danger: true })) if (deleteRole(managed.id)) setManaging(null);
                   }}
-                />
-              </label>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'withdraw' && (
-        <form
-          className={`${card} max-w-[720px] space-y-5 p-6`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const { limit, ...rest } = policy;
-            updateWithdrawalPolicy({ ...rest, globalMonthlyLimit: Number(limit) || 0 });
-          }}
-        >
-          <div>
-            <h2 className="text-[16px] font-semibold">Partner withdrawal rules</h2>
-            <p className="mt-1 text-[13px] text-[#475569]">Partners with their own limit keep it. Change those on the Withdrawals page.</p>
-          </div>
-          <Field label="Standard monthly limit for each partner (₹)" className="max-w-[260px]">
-            <input type="number" min="1" required value={policy.limit} onChange={(e) => setPolicy({ ...policy, limit: e.target.value })} />
-          </Field>
-          <div className="space-y-3 border-t border-[#e2e8f0] pt-4 text-[13px]">
-            {(
-              [
-                ['requireFounderApproval', 'Founder must approve anything over the limit', 'The request waits and no money moves until it is approved'],
-                ['pausePayoutOnOverLimit', 'Hold payouts over the limit', 'Keeps over-limit withdrawals in Pending Approval'],
-                ['overLimitAlertGate', 'Alert when a limit is passed', 'Adds a notification for the team'],
-                ['nearLimitAlert80', 'Alert at 80% of the limit', 'Adds a notification before the limit is reached'],
-              ] as const
-            ).map(([k, t, d]) => (
-              <label key={k} className="flex items-start gap-3">
-                <input type="checkbox" checked={policy[k]} onChange={(e) => setPolicy({ ...policy, [k]: e.target.checked })} className="mt-1 h-4 w-4 accent-[#004cb6]" />
-                <span>
-                  <span className="block font-medium">{t}</span>
-                  <span className="block text-[12px] text-[#64748b]">{d}</span>
-                </span>
-              </label>
-            ))}
-          </div>
-          <div className="flex justify-end">
-            <button type="submit" className={primaryBtn}>
-              Save rules ({formatINR(Number(policy.limit) || 0)} a month)
-            </button>
-          </div>
-        </form>
-      )}
-
-      {tab === 'users' && (
-        <div className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-6 py-4">
-            <h2 className="text-[16px] font-semibold">People ({state.users.length})</h2>
-            <button type="button" onClick={() => setPerson('new')} className={primaryBtn}>
-              <Plus className="h-4 w-4" /> Add Person
-            </button>
-          </div>
-          <Table heads={['Person', 'Role', 'Opens on', 'Status', '>']}>
-            {state.users.map((u) => (
-              <tr key={u.id}>
-                <td className="px-5 py-4">
-                  <p className="font-semibold">{u.name}</p>
-                  <p className="text-[12px] text-[#64748b]">{u.email}</p>
-                </td>
-                <td className="px-5 py-4 font-medium">{u.role}</td>
-                <td className="px-5 py-4 text-[#475569]">{state.companies.find((c) => c.id === u.companyScope)?.name || 'All companies'}</td>
-                <td className="px-5 py-4">
-                  <Badge label={u.status} tone={toneForStatus(u.status)} />
-                </td>
-                <td className="whitespace-nowrap px-5 py-4 text-right text-[12px] font-medium">
-                  <button type="button" onClick={() => setPerson(u)} className="text-[#004cb6] hover:underline">
-                    Edit
-                  </button>
-                  {u.id !== state.currentUser.id ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (await confirm({ title: `Remove ${u.name}?`, text: 'They can no longer sign in here. Entries they made stay.', confirmLabel: 'Remove', danger: true })) removeUser(u.id);
-                      }}
-                      className="ml-3 text-[#dc2626] hover:underline"
-                    >
-                      Remove
-                    </button>
-                  ) : (
-                    <span className="ml-3 text-[#64748b]">You</span>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </Table>
-        </div>
-      )}
-
-      {tab === 'roles' && (
-        <div className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-6 py-4">
-            <div>
-              <h2 className="text-[16px] font-semibold">What each role can open and change</h2>
-              <p className="text-[12px] text-[#64748b]">Changes apply at once. Sign in as another person to see their view.</p>
-            </div>
-            <button type="button" onClick={() => setRole({ name: '', description: '', copy: state.roles[state.roles.length - 1]?.id || '' })} className={primaryBtn}>
-              <Plus className="h-4 w-4" /> New Role
-            </button>
-          </div>
-          <Table heads={['Role', ...PERMS.map(([, l]) => l), '']}>
-            {state.roles.map((r) => (
-              <tr key={r.id}>
-                <td className="min-w-[220px] px-5 py-4">
-                  <p className="font-semibold">{r.name}</p>
-                  <p className="text-[11px] text-[#64748b]">{r.description}</p>
-                </td>
-                {PERMS.map(([k, l]) => (
-                  <td key={k} className="px-5 py-4">
-                    <input type="checkbox" aria-label={`${r.name}: ${l}`} checked={r.permissions[k]} disabled={r.id === ADMIN_ROLE_ID} onChange={() => toggleRolePermission(r.id, k)} className="h-4 w-4 accent-[#004cb6]" />
+                >
+                  <Icon name="delete" /> Delete Role
+                </button>
+              )}
+            </PageHead>
+            <Table className={card} heads={['Module', 'What it allows', 'Access>']}>
+              {PERMS.map(([k, l, d]) => (
+                <tr key={k} className="[&>td]:px-4 [&>td]:py-3">
+                  <td className="font-medium">{l}</td>
+                  <td className="text-[#475569]">{d}</td>
+                  <td className="text-right">
+                    <Toggle label={`${managed.name}: ${l}`} on={managed.permissions[k]} disabled={managed.id === ADMIN_ROLE_ID} onChange={() => toggleRolePermission(managed.id, k)} />
                   </td>
-                ))}
-                <td className="px-5 py-4 text-right">
-                  {r.id !== ADMIN_ROLE_ID && !state.users.some((u) => u.role === r.name) && (
-                    <button type="button" aria-label={`Delete role ${r.name}`} onClick={() => deleteRole(r.id)} className="text-[#64748b] hover:text-[#dc2626]">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </Table>
-        </div>
-      )}
+                </tr>
+              ))}
+            </Table>
+          </>
+        )}
 
-      {tab === 'audit' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex w-full flex-wrap gap-2.5 sm:w-auto">
-              <SearchBox label="Search audit log" value={auditQuery} onChange={setAuditQuery} />
-              <FilterSelect label="Area" value={auditModule} onChange={setAuditModule} options={[['all', 'All areas'], ...modules.map((m) => [m, m] as [string, string])]} />
-            </div>
-            <button type="button" className={plainBtn} onClick={() => exportCsv('audit-log', ['Time', 'Person', 'Area', 'Action', 'Details'], logs.map((l) => [l.at, l.actor, l.module, l.action, l.details]))}>
-              <Download className="h-4 w-4" /> Export
-            </button>
-          </div>
-          <Table className={card} heads={['Time', 'Person', 'Area', 'Action', 'Details']} empty={!logs.length && <EmptyState title="Nothing recorded here" />}>
-            {logs.map((l) => (
-              <tr key={l.id}>
-                <td className="whitespace-nowrap px-5 py-3.5 text-[12px] text-[#64748b]">{formatDateTime(l.at)}</td>
-                <td className="whitespace-nowrap px-5 py-3.5 font-medium">{l.actor}</td>
-                <td className="px-5 py-3.5">
-                  <Badge label={l.module} tone="blue" />
-                </td>
-                <td className="px-5 py-3.5 font-medium">{l.action}</td>
-                <td className="min-w-[240px] px-5 py-3.5 text-[#475569]">{l.details}</td>
-              </tr>
-            ))}
-          </Table>
-          <p className="text-[12px] text-[#64748b]">The latest 300 changes are kept.</p>
-        </div>
-      )}
+        {tab === 'audit' && (
+          <section className={`${card} overflow-hidden`}>
+            {head(
+              'Audit Logs',
+              undefined,
+              <>
+                <SearchBox label="Search audit log" value={auditQuery} onChange={setAuditQuery} />
+                <FilterSelect label="Module" value={auditModule} onChange={setAuditModule} options={[['all', 'All Modules'], ...modules.map((m) => [m, m] as [string, string])]} />
+                <button type="button" className={plainBtn} onClick={() => exportCsv('audit-log', ['Time', 'User', 'Module', 'Action', 'Details'], logs.map((l) => [l.at, l.actor, l.module, l.action, l.details]))}>
+                  Export
+                </button>
+              </>
+            )}
+            <Table heads={['Time', 'User', 'Module', 'Action']} empty={!logs.length && <EmptyState title="Nothing recorded here" />}>
+              {paged.shown.map((l) => (
+                <tr key={l.id} className="[&>td]:px-4 [&>td]:py-3">
+                  <td className="whitespace-nowrap text-[#475569]">{formatDateTime(l.at)}</td>
+                  <td className="whitespace-nowrap font-medium">{l.actor}</td>
+                  <td>
+                    <Badge label={l.module} tone="blue" />
+                  </td>
+                  <td>
+                    <Two a={l.action} b={l.details} />
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <Pager p={paged} noun="logs" />
+          </section>
+        )}
 
-      {tab === 'notifications' && (
-        <div className={`${card} p-6`}>
-          <h2 className="text-[16px] font-semibold">Which events add a notification</h2>
-          <p className="mt-1 text-[13px] text-[#475569]">Overdue invoices, low balances and pending approvals always show. Email alerts need a server, so they are not available here.</p>
-          <div className="mt-4 divide-y divide-[#e2e8f0]">
-            {state.notificationPreferences.map((p) => (
-              <label key={p.id} className="flex items-center justify-between gap-4 py-4 text-[13px]">
-                <span>
-                  <span className="block font-semibold">{p.label}</span>
-                  <span className="block text-[12px] text-[#64748b]">{p.description}</span>
-                </span>
-                <input type="checkbox" checked={p.web} onChange={() => toggleNotificationPref(p.id, 'web')} className="h-4 w-4 shrink-0 accent-[#004cb6]" />
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
+        {tab === 'notifications' && (
+          <section className={`${card} overflow-hidden`}>
+            {head('Notifications', 'Overdue invoices, low balances and pending approvals always show.')}
+            <Table heads={['Event', 'Web>']}>
+              {state.notificationPreferences.map((p) => (
+                <tr key={p.id} className="[&>td]:px-4 [&>td]:py-3">
+                  <td>
+                    <Two a={p.label} b={p.description} />
+                  </td>
+                  <td className="text-right">
+                    <Toggle label={`${p.label} in the app`} on={p.web} onChange={() => toggleNotificationPref(p.id, 'web')} />
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </section>
+        )}
+      </div>
 
-      <Modal open={company !== null} onClose={() => setCompany(null)} title={company === 'new' ? 'Add company' : 'Edit company'}>
+      <Modal open={company !== null} onClose={() => setCompany(null)} title={company === 'new' ? 'Add New Company & Tax Compliance' : 'Edit Company'}>
         {company && <CompanyForm company={company === 'new' ? undefined : company} onDone={() => setCompany(null)} />}
       </Modal>
-      <Modal open={person !== null} onClose={() => setPerson(null)} title={person === 'new' ? 'Add person' : 'Edit person'}>
+      <Modal open={person !== null} onClose={() => setPerson(null)} title={person === 'new' ? 'Invite User' : 'Edit User'}>
         {person && <PersonForm user={person === 'new' ? undefined : person} onDone={() => setPerson(null)} />}
       </Modal>
       <Modal open={role !== null} onClose={() => setRole(null)} title="New role">
@@ -428,7 +434,7 @@ export const SettingsPage: React.FC = () => {
             <Field label="What this role does (optional)">
               <input value={role.description} onChange={(e) => setRole({ ...role, description: e.target.value })} />
             </Field>
-            <FormFoot onCancel={() => setRole(null)} save="Add role" />
+            <FormFoot onCancel={() => setRole(null)} save="Add Role" />
           </form>
         )}
       </Modal>

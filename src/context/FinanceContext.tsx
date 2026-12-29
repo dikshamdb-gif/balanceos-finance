@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
+import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
 import type {
@@ -43,8 +44,8 @@ export const PAGE_PERMISSION: Record<PageId, PermissionKey> = {
   'employee-loans': 'employeeLoans',
   withdrawals: 'withdrawals',
   taxes: 'taxes',
-  reports: 'dashboard',
   settings: 'settings',
+  profile: 'dashboard',
 };
 const AREA_LABEL: Record<PermissionKey, string> = {
   dashboard: 'the dashboard',
@@ -68,7 +69,6 @@ export interface ToastMessage {
 export interface ExpenseBatchRow {
   date: string;
   party: string;
-  folderId?: string;
   amount: number; // bill value, GST included
   gstInclusive: boolean;
   gstRate: number;
@@ -84,7 +84,6 @@ interface IncomeInput {
   accountId: string;
   date: string;
   client: string;
-  folderId?: string;
   invoiceId?: string;
   currency: 'INR' | 'USD';
   receivedAmount: number;
@@ -100,7 +99,6 @@ interface IncomeInput {
 export interface TransactionPatch {
   date: string;
   party: string;
-  folderId?: string;
   remarks: string;
   accountId: string;
   toAccountId?: string;
@@ -137,6 +135,7 @@ interface FinanceContextValue {
   phase: Phase;
   sync: Sync;
   slowConnect: boolean;
+  storageBlocked: boolean;
   useThisDeviceOnly: () => void;
   retrySync: () => void;
   can: (key: PermissionKey) => boolean;
@@ -153,18 +152,20 @@ interface FinanceContextValue {
 
   setAuthScreen: (screen: AuthScreen) => void;
   setSelectedCompanyId: (companyId: string) => void;
-  signInUser: (email: string) => boolean;
+  /** 'new' means this person has never chosen a password. */
+  signInUser: (email: string, password: string) => Promise<'ok' | 'new' | 'refused'>;
+  savePassword: (email: string, password: string, current?: string) => Promise<boolean>;
   createWorkspace: (input: NewWorkspace) => boolean;
   loadSampleData: () => boolean;
   updateCurrentUser: (patch: Partial<Pick<AppState['currentUser'], 'name' | 'email' | 'phone' | 'defaultCompanyId'>>) => boolean;
 
   addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => boolean;
   addIncome: (input: IncomeInput) => boolean;
-  addTransfer: (input: { companyId: string; fromAccountId: string; toAccountId: string; date: string; amount: number; transferMode: string; utr: string; remarks: string }) => boolean;
-  completeTransaction: (txnId: string, party: string, type: 'Income' | 'Expense', folderId?: string, gstRate?: number) => boolean;
+  addTransfer: (input: { companyId: string; fromAccountId: string; toAccountId: string; date: string; amount: number; transferMode: string; utr: string; remarks: string; attachmentName?: string; attachmentId?: string }) => boolean;
+  completeTransaction: (txnId: string, party: string, type: 'Income' | 'Expense', gstRate?: number) => boolean;
   updateTransaction: (txnId: string, patch: TransactionPatch) => boolean;
   deleteTransactions: (txnIds: string[]) => boolean;
-  importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { party: string; folderId?: string }>) => boolean;
+  importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { party: string }>) => boolean;
 
   createInvoice: (inv: InvoiceDraft) => boolean;
   updateInvoice: (id: string, inv: InvoiceDraft) => boolean;
@@ -196,6 +197,7 @@ interface FinanceContextValue {
   updateFolder: (id: string, patch: Partial<Omit<FolderItem, 'id'>>) => boolean;
   deleteFolder: (id: string) => boolean;
   addTag: (tag: Omit<TagItem, 'id'>) => boolean;
+  updateTag: (id: string, patch: Partial<Omit<TagItem, 'id'>>) => boolean;
   toggleTagStatus: (id: string) => boolean;
   deleteTag: (id: string) => boolean;
 
@@ -273,6 +275,16 @@ function withDevice(s: AppState, device: Device): AppState {
   };
 }
 
+function storageWorks(): boolean {
+  try {
+    localStorage.setItem('balanceos_check', '1');
+    localStorage.removeItem('balanceos_check');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const isStored = (s: AppState) => s.companies.length > 0 && s.users.length > 0;
 
 function readDevice(): Device {
@@ -281,7 +293,7 @@ function readDevice(): Device {
     if (raw) {
       const d = JSON.parse(raw) as Device;
       // Half-finished sign-up screens hold nothing worth resuming.
-      return { ...d, authScreen: d.authScreen === 'login' ? 'login' : 'app' };
+      return { ...d, authScreen: d.authScreen === 'app' ? 'app' : 'login' };
     }
   } catch {
     // no storage in this view
@@ -313,6 +325,19 @@ const codeFor = (s: AppState, date: string, offset = 0) => {
   const next = nextCode(s.transactions.map((t) => t.txnCode), prefix, 4);
   return offset ? `${prefix}${String(Number(next.slice(prefix.length)) + offset).padStart(4, '0')}` : next;
 };
+
+/** A vendor or client IS a folder. Finds the party's folder, or opens one with the same name. */
+function withFolder(s: AppState, party: string, companyId: string): [AppState, string | undefined] {
+  const p = party.trim();
+  const low = p.toLowerCase();
+  if (!p) return [s, undefined];
+  const known = s.folders.find((f) => f.name.toLowerCase() === low)?.id;
+  if (known) return [s, known];
+  const used = s.transactions.find((t) => t.folderId && t.party.toLowerCase() === low && s.folders.some((f) => f.id === t.folderId))?.folderId;
+  if (used) return [s, used];
+  const folder: FolderItem = { id: uid('fol'), name: p, tagId: '', description: '', companyId, seq: seqNow() + s.folders.length };
+  return [{ ...s, folders: [...s.folders, folder] }, folder.id];
+}
 
 type NewTxn = Omit<Transaction, 'id' | 'txnCode' | 'updatedBy' | 'seq'>;
 function addTxns(s: AppState, items: NewTxn[]): AppState {
@@ -442,12 +467,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setView(s);
   }, []);
 
-  const saveLocal = (s: AppState) => {
+  const [storageBlocked, setStorageBlocked] = useState(() => !isHosted() && !storageWorks());
+  /** False when the browser refused; nothing may then be reported as saved. */
+  const saveLocal = (s: AppState): boolean => {
     try {
       localStorage.setItem(LOCAL_KEY, JSON.stringify(toWorkspace(s)));
       setLastSyncedAt(Date.now());
+      return true;
     } catch {
-      pushToast('This browser could not save the change', 'error');
+      return false;
     }
   };
 
@@ -531,11 +559,25 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   /* ---------- Every change goes through here ---------- */
-  const store = (next: AppState) => {
+  const store = (next: AppState): 'saved' | 'visit-only' | 'refused' => {
     const prev = ref.current;
+    if (!localOnly.current) {
+      show(next);
+      cloud.current?.push(diff(prev, next));
+      return 'saved';
+    }
+    if (saveLocal(next)) {
+      show(next);
+      return 'saved';
+    }
+    if (storageWorks()) {
+      pushToast('Not saved: this browser has no space left. Remove an old attachment and try again.', 'error');
+      return 'refused';
+    }
+    // The view forbids storage altogether. Keep it on screen; the bar at the top says it will not last.
+    setStorageBlocked(true);
     show(next);
-    if (localOnly.current) saveLocal(next);
-    else cloud.current?.push(diff(prev, next));
+    return 'visit-only';
   };
 
   const can = useCallback((key: PermissionKey) => {
@@ -565,8 +607,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (out === ref.current) return true;
     const s = out;
     const next = withDevice(derive(s), { email: s.currentUser.email, companyId: s.selectedCompanyId, authScreen: s.authScreen });
-    store(next);
-    if (done) pushToast(typeof done === 'string' ? done : done(next), tone);
+    const kept = store(next);
+    if (kept === 'refused') return false;
+    if (done && kept === 'saved') pushToast(typeof done === 'string' ? done : done(next), tone);
     return true;
   };
 
@@ -575,19 +618,40 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setPage(page);
     window.scrollTo(0, 0);
   };
-  const signInUser = (email: string) => {
+  const enter = (email: string) => {
     const user = ref.current.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!user) {
-      pushToast('No one in this workspace uses that email', 'error');
+    if (!user) return;
+    setDevice({ email: user.email, companyId: user.companyScope !== 'all' ? user.companyScope : user.defaultCompanyId || 'all', authScreen: 'app' });
+    setSelectedTxnId(null);
+    setActivePage('dashboard');
+  };
+  const signInUser: FinanceContextValue['signInUser'] = async (email, password) => {
+    const user = ref.current.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+    if (user && !hasPassword(user.email)) return 'new';
+    if (!user || !(await checkPassword(user.email, password))) {
+      pushToast('Email or password is not correct', 'error');
+      return 'refused';
+    }
+    enter(user.email);
+    return 'ok';
+  };
+  const savePassword: FinanceContextValue['savePassword'] = async (email, password, current) => {
+    if (current !== undefined && hasPassword(email) && !(await checkPassword(email, current))) {
+      pushToast('Current password is not correct', 'error');
       return false;
     }
-    setDevice({ email: user.email, companyId: user.companyScope !== 'all' ? user.companyScope : user.defaultCompanyId || 'all', authScreen: 'login-2fa' });
+    if (!(await setPassword(email, password))) {
+      pushToast('The password could not be saved in this browser', 'error');
+      return false;
+    }
+    if (ref.current.authScreen === 'create-password') enter(email);
+    pushToast('Password saved');
     return true;
   };
 
   const replaceWorkspace = (s: AppState) => {
     const next = withDevice(derive(s), { email: s.currentUser.email, companyId: 'all', authScreen: 'app' });
-    store(next);
+    if (store(next) === 'refused') return;
     setDevice({ email: s.currentUser.email, companyId: 'all', authScreen: 'app' });
     setPhase('ready');
     setSelectedTxnId(null);
@@ -680,8 +744,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (!isDate(r.date)) return `Row ${i + 1}: enter a date`;
         if ((r.tdsAmount || 0) >= r.amount) return `Row ${i + 1}: TDS must be less than the amount`;
       }
+      let base = s;
+      const folderIds = used.map((r) => {
+        const [with_, id] = withFolder(base, r.party, companyId);
+        base = with_;
+        return id;
+      });
       const next = addTxns(
-        s,
+        base,
         used.map((r, i) => {
           const tds = cleanAmount(r.tdsAmount || 0);
           return {
@@ -689,7 +759,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             companyId,
             type: 'Expense',
             party: r.party.trim(),
-            folderId: r.folderId || undefined,
+            folderId: folderIds[i],
             remarks: r.remarks.trim() || `Paid to ${r.party.trim()}`,
             accountId,
             amount: cleanAmount(r.amount - tds),
@@ -705,7 +775,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       );
       const total = used.reduce((n, r) => n + r.amount, 0);
       return audit(next, 'Transactions', used.length > 1 ? 'Expenses added' : 'Expense added', `${used.length > 1 ? `${used.length} entries` : used[0].party.trim()} totalling ${formatINR(total)} from ${accountName(s, accountId)}.`);
-    }, `${rows.filter((r) => r.amount > 0).length > 1 ? 'Expenses' : 'Expense'} saved`);
+    }, rows.filter((r) => r.amount > 0).length > 1 ? `${rows.filter((r) => r.amount > 0).length} expenses saved` : 'Expense saved');
 
   const incomeTxn = (s: AppState, input: IncomeInput): NewTxn | string => {
     const inv = input.invoiceId ? s.invoices.find((i) => i.id === input.invoiceId) : undefined;
@@ -727,7 +797,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       companyId: inv?.companyId || input.companyId,
       type: 'Income',
       party: input.client.trim(),
-      folderId: input.folderId || undefined,
       remarks: input.remarks.trim() || (inv ? `Payment against ${inv.invoiceNo}` : `Received from ${input.client.trim()}`),
       accountId: input.accountId,
       amount,
@@ -750,7 +819,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('transactions', (s) => {
       const t = incomeTxn(s, input);
       if (typeof t === 'string') return t;
-      return audit(addTxns(s, [t]), 'Transactions', 'Income added', `${formatINR(t.amount)} from ${t.party} into ${accountName(s, t.accountId)}.`);
+      const [base, folderId] = withFolder(s, t.party, t.companyId);
+      return audit(addTxns(base, [{ ...t, folderId }]), 'Transactions', 'Income added', `${formatINR(t.amount)} from ${t.party} into ${accountName(s, t.accountId)}.`);
     }, 'Income saved');
 
   const addTransfer: FinanceContextValue['addTransfer'] = (i) =>
@@ -774,22 +844,25 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           amount: cleanAmount(i.amount),
           transferMode: i.transferMode,
           utr: i.utr.trim(),
+          attachmentName: i.attachmentName,
+          attachmentId: i.attachmentId,
         },
       ]);
       return audit(next, 'Banking', 'Funds transferred', `${formatINR(i.amount)} from ${from.displayName} to ${to.displayName}.`);
     }, `Transferred ${formatINR(i.amount)}`);
 
-  const completeTransaction: FinanceContextValue['completeTransaction'] = (id, party, type, folderId, gstRate = 0) =>
+  const completeTransaction: FinanceContextValue['completeTransaction'] = (id, party, type, gstRate = 0) =>
     change('transactions', (s) => {
       const t = s.transactions.find((x) => x.id === id);
       if (!t) return 'That entry no longer exists';
       if (!party.trim()) return 'Enter the party name';
+      const [base, folderId] = withFolder(s, party, t.companyId);
       return audit(
         {
-          ...s,
+          ...base,
           transactions: s.transactions.map((x) =>
             x.id === id
-              ? { ...x, party: party.trim(), type, folderId: folderId || undefined, incomplete: false, gstInclusive: gstRate > 0, gstRate, gstAmount: gstInside(grossOf(x), gstRate), updatedBy: s.currentUser.name }
+              ? { ...x, party: party.trim(), type, folderId, incomplete: false, gstInclusive: gstRate > 0, gstRate, gstAmount: gstInside(grossOf(x), gstRate), updatedBy: s.currentUser.name }
               : x
           ),
         },
@@ -813,11 +886,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const tds = plain ? cleanAmount(p.tdsAmount) : 0;
       if (tds < 0) return 'TDS can not be negative';
       const amount = cleanAmount(p.amount);
+      // Renaming the party moves the entry to that party's folder.
+      const [filed, folderId] = plain && p.party.trim() !== t.party ? withFolder(s, p.party, t.companyId) : [s, t.folderId];
       const next: Transaction = {
         ...t,
         date: p.date,
         party: p.party.trim(),
-        folderId: p.folderId || undefined,
+        folderId,
         remarks: p.remarks.trim(),
         accountId: p.accountId,
         toAccountId,
@@ -858,7 +933,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       return audit(
         {
-          ...s,
+          ...filed,
           facilities,
           employeeLoans,
           withdrawals: s.withdrawals.map((w) => (w.id === t.withdrawalId ? { ...w, date: p.date, amount, accountId: p.accountId, utr: p.utr.trim(), remarks: p.remarks.trim() } : w)),
@@ -887,15 +962,23 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const acc = s.accounts.find((a) => a.id === accountId);
       if (!acc) return 'Choose the account this statement belongs to';
       if (!rows.length) return 'Select at least one row to import';
+      let base = s;
+      const folderOf = new Map<string, string | undefined>();
+      for (const r of rows) {
+        if (!r.party.trim()) continue;
+        const [with_, id] = withFolder(base, r.party, acc.companyId || companyId);
+        base = with_;
+        folderOf.set(r.party.trim().toLowerCase(), id);
+      }
       const next = addTxns(
-        s,
+        base,
         // Oldest first so codes follow the calendar.
         [...rows].sort((a, b) => a.date.localeCompare(b.date)).map((r) => ({
           date: r.date,
           companyId: acc.companyId || companyId,
           type: r.type,
           party: r.party.trim(),
-          folderId: r.folderId || undefined,
+          folderId: folderOf.get(r.party.trim().toLowerCase()),
           remarks: r.narration,
           accountId,
           amount: r.amount,
@@ -973,12 +1056,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...i,
         companyId: inv.companyId,
         client: inv.client,
-        folderId: s.folders.find((f) => f.name.toLowerCase() === inv.client.toLowerCase())?.id,
         currency: inv.currency,
         remarks: '',
       });
       if (typeof t === 'string') return t;
-      return audit(addTxns(s, [t]), 'Invoices', 'Payment recorded', `${inv.invoiceNo}: ${formatINR(t.amount)} received${t.tdsAmount ? ` and ${formatINR(t.tdsAmount)} TDS` : ''} into ${accountName(s, i.accountId)}.`);
+      const [base, folderId] = withFolder(s, t.party, t.companyId);
+      return audit(addTxns(base, [{ ...t, folderId }]), 'Invoices', 'Payment recorded', `${inv.invoiceNo}: ${formatINR(t.amount)} received${t.tdsAmount ? ` and ${formatINR(t.tdsAmount)} TDS` : ''} into ${accountName(s, i.accountId)}.`);
     }, 'Payment recorded');
 
   const updateInvoiceSettings = (x: InvoiceSettings) =>
@@ -1214,6 +1297,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (s.tags.some((t) => t.name.toLowerCase() === tag.name.trim().toLowerCase())) return `"${tag.name.trim()}" already exists`;
       return audit({ ...s, tags: [...s.tags, { ...tag, name: tag.name.trim(), id: uid('tag'), seq: seqNow() }] }, 'Folders', 'Tag added', tag.name.trim());
     }, 'Tag created');
+  const updateTag: FinanceContextValue['updateTag'] = (id, patch) =>
+    change('transactions', (s) => {
+      if (patch.name !== undefined && !patch.name.trim()) return 'Enter a tag name';
+      if (patch.name && s.tags.some((t) => t.id !== id && t.name.toLowerCase() === patch.name!.trim().toLowerCase())) return 'That tag already exists';
+      return audit({ ...s, tags: s.tags.map((t) => (t.id === id ? { ...t, ...patch } : t)) }, 'Folders', 'Tag updated', patch.name || '');
+    }, 'Tag saved');
   const toggleTagStatus = (id: string) => change('transactions', (s) => ({ ...s, tags: s.tags.map((t) => (t.id === id ? { ...t, active: !t.active } : t)) }));
   const deleteTag = (id: string) =>
     change('transactions', (s) => {
@@ -1325,6 +1414,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         phase,
         sync,
         slowConnect,
+        storageBlocked,
         useThisDeviceOnly,
         retrySync: () => cloud.current?.retry(),
         can,
@@ -1341,6 +1431,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setAuthScreen: (authScreen) => setDevice({ authScreen }),
         setSelectedCompanyId: (companyId) => setDevice({ companyId }),
         signInUser,
+        savePassword,
         createWorkspace,
         loadSampleData,
         updateCurrentUser,
@@ -1376,6 +1467,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         updateFolder,
         deleteFolder,
         addTag,
+        updateTag,
         toggleTagStatus,
         deleteTag,
         updateOrganization,

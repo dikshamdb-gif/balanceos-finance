@@ -146,37 +146,3 @@ export const attachmentUrl = (id: string) => {
     return '';
   }
 };
-
-/* ---------- Backup of the browser copy ---------- */
-export function readBackup(): string {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < localStorage.length; i += 1) {
-    const k = localStorage.key(i);
-    if (k?.startsWith('balanceos_')) out[k] = localStorage.getItem(k) || '';
-  }
-  return JSON.stringify({ app: 'balanceos', savedAt: new Date().toISOString(), data: out });
-}
-/** Puts a backup back. Returns what went wrong, or null. The old data stays if anything fails. */
-export function restoreBackup(text: string): string | null {
-  let data: Record<string, string>;
-  try {
-    const j = JSON.parse(text) as { app?: string; data?: Record<string, string> };
-    if (j.app !== 'balanceos' || !j.data?.balanceos_workspace_v4) return 'This is not a BalanceOS backup file';
-    JSON.parse(j.data.balanceos_workspace_v4);
-    data = j.data;
-  } catch {
-    return 'This is not a BalanceOS backup file';
-  }
-  const old = JSON.parse(readBackup()).data as Record<string, string>;
-  const put = (x: Record<string, string>) => {
-    Object.keys(JSON.parse(readBackup()).data).forEach((k) => localStorage.removeItem(k));
-    Object.entries(x).forEach(([k, v]) => k.startsWith('balanceos_') && localStorage.setItem(k, v));
-  };
-  try {
-    put(data);
-    return null;
-  } catch {
-    put(old);
-    return 'Browser storage is full, so the backup could not be restored';
-  }
-}

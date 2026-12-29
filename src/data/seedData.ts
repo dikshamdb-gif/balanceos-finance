@@ -178,6 +178,9 @@ const folders: FolderItem[] = [
     { id: 'fol-aws', seq: 9, name: 'AWS India Cloud Services', tagId: 'tag-saas', description: 'Production cloud clusters & RDS instances', companyId: 'comp-1' },
     { id: 'fol-figma', seq: 10, name: 'Figma & Claude SaaS', tagId: 'tag-saas', description: 'Design & AI engineering team licenses', companyId: 'comp-3' },
     { id: 'fol-office', seq: 11, name: 'WeWork India', tagId: 'tag-office', description: 'WeWork lease, travel & Bengaluru HQ upkeep', companyId: 'comp-1' },
+    { id: 'fol-travel', seq: 12, name: 'Travel & Client Visits', tagId: 'tag-office', description: 'Flights, hotels and client workshops', companyId: 'comp-1' },
+    { id: 'fol-pantry', seq: 13, name: 'Office Pantry & Courier', tagId: 'tag-office', description: 'Tea, snacks and courier', companyId: 'comp-1' },
+    { id: 'fol-cab', seq: 14, name: 'Local Conveyance', tagId: 'tag-office', description: 'Cab fares for client meetings', companyId: 'comp-2' },
   ];
 
 const invoices: Invoice[] = [
@@ -524,7 +527,7 @@ const rows: Row[] = [
   ['2026-11-02', 'comp-1', 'Inter-Company', 'MadBrains Tech → MadBrains Labs', 'acc-hdfc', 250000, 'BL-004 — November engineering payroll support', 'NEFT88412', ARJUN, { toAccountId: 'acc-icici', facilityId: 'fac-4', facilityAction: 'create' }],
   payroll('2026-11-05', 'Nov 2026', 310000, 'NOV26'),
   T('2026-11-10', 'comp-3', 'Expense', 'AWS India Cloud Services', 'fol-aws', 'acc-icici', 76000, 0, 'Cloud infrastructure — Nov 2026', 'NACH772109', KABIR),
-  T('2026-11-12', 'comp-1', 'Expense', 'Travel & Client Visits', 'fol-office', 'acc-card-icici', 47200, 0, 'Mumbai client workshop — flights and hotel', 'CARD771044', ARJUN),
+  T('2026-11-12', 'comp-1', 'Expense', 'Travel & Client Visits', 'fol-travel', 'acc-card-icici', 47200, 0, 'Mumbai client workshop — flights and hotel', 'CARD771044', ARJUN),
   ['2026-11-14', 'comp-1', 'Borrow', 'Arjun Mehta (Director Loan)', 'acc-hdfc', 500000, 'BL-001 — Unsecured director loan received', 'NEFT11820', ARJUN, { facilityId: 'fac-1', facilityAction: 'create' }],
   ['2026-11-15', 'comp-1', 'Lend', 'Apex Creative Labs LLP', 'acc-hdfc', 153375, 'BL-003 — Tranche 1 recovery with interest', 'NEFT661029', ARJUN, { facilityId: 'fac-3', facilityAction: 'event', interestComponent: 3375 }],
   T('2026-11-25', 'comp-2', 'Income', 'Reesrio', 'fol-reesrio', 'acc-sbi', 310000, 10, 'Digital growth retainer — Nov 2026', 'RTGS990123', ARJUN),
@@ -550,8 +553,8 @@ const rows: Row[] = [
   T('2026-12-15', 'comp-1', 'Income', 'Apex Tech Solutions Pvt Ltd', 'fol-apex', 'acc-hdfc', 245000, 10, 'Payment against INV-2026-1042', 'HDFCR520261215991', ARJUN, { invoiceId: 'inv-1042' }),
   ['2026-12-15', 'comp-2', 'Income', '', 'acc-sbi', 85000, 'NEFT CR-HDFC0004829103-KAVERI LOGISTICS ADVANCE', 'HDFCR0004829103', 'Statement import', { incomplete: true }],
   ['2026-12-16', 'comp-1', 'Expense', '', 'acc-hdfc', 6400, 'UPI/ZEPTO CORP/884120 — Pantry & office supplies', 'UPI88412099', 'Statement import', { incomplete: true }],
-  ['2026-12-18', 'comp-1', 'Expense', 'Office Pantry & Courier', 'acc-cash-blr', 4200, 'Tea, snacks and courier charges', 'CASH-0418', PRIYA, { folderId: 'fol-office' }],
-  ['2026-12-19', 'comp-2', 'Expense', 'Local Conveyance', 'acc-cash-bom', 2650, 'Cab fares for client meetings', 'CASH-0122', KABIR, { folderId: 'fol-office' }],
+  ['2026-12-18', 'comp-1', 'Expense', 'Office Pantry & Courier', 'acc-cash-blr', 4200, 'Tea, snacks and courier charges', 'CASH-0418', PRIYA, { folderId: 'fol-pantry' }],
+  ['2026-12-19', 'comp-2', 'Expense', 'Local Conveyance', 'acc-cash-bom', 2650, 'Cab fares for client meetings', 'CASH-0122', KABIR, { folderId: 'fol-cab' }],
 ];
 
 const transactions: Transaction[] = rows.map(([date, companyId, type, party, accountId, amount, remarks, utr, updatedBy, extra], i) => ({

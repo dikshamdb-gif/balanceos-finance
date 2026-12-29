@@ -7,7 +7,7 @@ import { DashboardPage } from './components/pages/DashboardPage';
 import { EmployeeLoansPage } from './components/pages/EmployeeLoansPage';
 import { FoldersPage } from './components/pages/FoldersPage';
 import { InvoicesPage } from './components/pages/InvoicesPage';
-import { ReportsPage } from './components/pages/ReportsPage';
+import { ProfilePage } from './components/pages/ProfilePage';
 import { SettingsPage } from './components/pages/SettingsPage';
 import { TaxesPage } from './components/pages/TaxesPage';
 import { TransactionsPage, type EntryFormMode } from './components/pages/TransactionsPage';
@@ -16,7 +16,7 @@ import { ConfirmProvider, EmptyState, Toasts, plainBtn, primaryBtn } from './com
 import { FinanceProvider, PAGE_PERMISSION, useFinance } from './context/FinanceContext';
 
 const Router: React.FC = () => {
-  const { state, phase, slowConnect, useThisDeviceOnly: keepLocal, loadSampleData, setAuthScreen, activePage, setActivePage, can } = useFinance();
+  const { state, phase, slowConnect, useThisDeviceOnly: keepLocal, setAuthScreen, activePage, setActivePage, can } = useFinance();
   const [entryMode, setEntryMode] = useState<EntryFormMode | null>(null);
   const [newInvoice, setNewInvoice] = useState(false);
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
@@ -44,9 +44,6 @@ const Router: React.FC = () => {
               <button type="button" className={primaryBtn} onClick={() => setAuthScreen('onboarding-welcome')}>
                 Set up my company
               </button>
-              <button type="button" className={plainBtn} onClick={loadSampleData}>
-                Load sample data
-              </button>
             </div>
           </div>
         )}
@@ -70,7 +67,7 @@ const Router: React.FC = () => {
 
   return (
     <AppShell onQuickCreate={quickCreate}>
-      {permission && !can(permission) ? (
+      {activePage !== 'profile' && !can(permission) ? (
         <div className="rounded-[12px] border border-[#e2e8f0] bg-white">
           <EmptyState title="Your role can not open this page" text={`${state.currentUser.role} does not have access. A Founder can change this in Settings.`} />
         </div>
@@ -85,8 +82,8 @@ const Router: React.FC = () => {
           {activePage === 'employee-loans' && <EmployeeLoansPage />}
           {activePage === 'withdrawals' && <WithdrawalsPage />}
           {activePage === 'taxes' && <TaxesPage onOpenInvoice={openInvoice} />}
-          {activePage === 'reports' && <ReportsPage onOpenInvoice={openInvoice} />}
           {activePage === 'settings' && <SettingsPage />}
+          {activePage === 'profile' && <ProfilePage key={state.currentUser.id} />}
         </>
       )}
     </AppShell>

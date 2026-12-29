@@ -8,17 +8,14 @@ export type PageId =
   | 'employee-loans'
   | 'withdrawals'
   | 'taxes'
-  | 'reports'
-  | 'settings';
+  | 'settings'
+  | 'profile';
 
 export type AuthScreen =
   | 'app'
   | 'login'
-  | 'login-2fa'
   | 'signup'
-  | 'signup-verify'
   | 'forgot-password'
-  | 'forgot-verify'
   | 'create-password'
   | 'onboarding-welcome'
   | 'onboarding-org'
@@ -212,6 +209,8 @@ export interface BorrowLendFacility {
   interestRate: number;
   tenureMonths: number;
   installmentAmount: number;
+  /** Day of the month an EMI falls due. */
+  dueDay?: number;
   disbursementDate: string;
   maturityDate: string;
   utr: string;

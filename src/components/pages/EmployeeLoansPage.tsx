@@ -1,22 +1,24 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import type { EmployeeLoan } from '../../types/finance';
-import { formatDisplayDate, formatINR } from '../../utils/format';
+import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
-import { Badge, toneForStatus } from '../ui/Badge';
-import { BackButton, EmptyState, FilterSelect, SearchBox, Table, Tile, card, dangerBtn, primaryBtn, useConfirm } from '../ui/Kit';
+import { Badge } from '../ui/Badge';
+import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const left = (l: EmployeeLoan) => Math.max(0, l.principalAmount - l.recoveredAmount);
+const tone = (s: string) => (s === 'Active' ? 'blue' : 'green');
 
 export const EmployeeLoansPage: React.FC = () => {
-  const { state, deleteEmployeeLoan } = useFinance();
+  const { state, deleteEmployeeLoan, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
+  const [find, setFind] = useState('');
   const [status, setStatus] = useState('all');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<'new' | 'existing' | null>(null);
   const [paying, setPaying] = useState<EmployeeLoan | null>(null);
 
   const mine = useMemo(() => state.employeeLoans.filter((l) => state.selectedCompanyId === 'all' || l.companyId === state.selectedCompanyId), [state.employeeLoans, state.selectedCompanyId]);
@@ -25,152 +27,153 @@ export const EmployeeLoansPage: React.FC = () => {
   const given = mine.reduce((n, l) => n + l.principalAmount, 0);
   const got = mine.reduce((n, l) => n + l.recoveredAmount, 0);
   const l = state.employeeLoans.find((x) => x.id === openId);
-
-  const modals = (
-    <>
-      <Modal open={adding} onClose={() => setAdding(false)} title="Employee loan">
-        <EmployeeLoanForm onDone={() => setAdding(false)} onCancel={() => setAdding(false)} />
-      </Modal>
-      <Modal open={paying !== null} onClose={() => setPaying(null)} title="Record recovery">
-        {paying && <RecoveryForm loan={paying} onDone={() => setPaying(null)} onCancel={() => setPaying(null)} />}
-      </Modal>
-    </>
+  const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName;
+  const remove = async (x: EmployeeLoan) => {
+    if (await confirm({ title: `Delete ${x.code}?`, text: `${x.employeeName}'s loan and all its entries go, and account balances are put back. It can not be undone.`, confirmLabel: 'Delete loan', danger: true })) if (deleteEmployeeLoan(x.id)) setOpenId(null);
+  };
+  const modal = (
+    <Modal open={paying !== null} onClose={() => setPaying(null)} title="Record Repayment" subtitle={paying ? `${paying.code} • ${paying.employeeName}` : undefined}>
+      {paying && <RecoveryForm loan={paying} onDone={() => setPaying(null)} onCancel={() => setPaying(null)} />}
+    </Modal>
   );
 
-  if (l) {
-    const pct = Math.min(100, Math.round((l.recoveredAmount / Math.max(1, l.principalAmount)) * 100));
+  if (adding)
     return (
       <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <BackButton onClick={() => setOpenId(null)} label="Back to Employee Loans" />
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className={dangerBtn}
-              onClick={async () => {
-                if (await confirm({ title: `Delete ${l.code}?`, text: `${l.employeeName}'s loan and all its entries go, and account balances are put back. It can not be undone.`, confirmLabel: 'Delete loan', danger: true })) if (deleteEmployeeLoan(l.id)) setOpenId(null);
-              }}
-            >
-              <Trash2 className="h-4 w-4" /> Delete
+        <PageHead title={adding === 'new' ? 'New Loan' : 'Already Disbursed Loan'} onBack={() => setAdding(null)} />
+        <Segmented
+          label="Loan type"
+          value={adding}
+          onChange={(v) => setAdding(v as 'new' | 'existing')}
+          options={[
+            { id: 'new', label: 'New Loan' },
+            { id: 'existing', label: 'Already disbursed loan' },
+          ]}
+        />
+        <EmployeeLoanForm key={adding} existing={adding === 'existing'} onDone={() => setAdding(null)} onCancel={() => setAdding(null)} />
+      </div>
+    );
+
+  if (l) {
+    const w = find.trim().toLowerCase();
+    const events = l.events.filter((e) => !w || `${e.channel} ${e.utr} ${e.remarks} ${e.amount}`.toLowerCase().includes(w));
+    return (
+      <div className="space-y-5">
+        <PageHead title={l.employeeName} onBack={() => setOpenId(null)} chips={<Badge label={l.status} tone={tone(l.status)} />}>
+          <SearchBox label="Search repayments" value={find} onChange={setFind} />
+          {l.status === 'Active' && (
+            <button type="button" className={primaryBtn} onClick={() => setPaying(l)}>
+              Record Repayment
             </button>
-            {l.status === 'Active' && (
-              <button type="button" className={primaryBtn} onClick={() => setPaying(l)}>
-                Record repayment
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Tile label="Loan given" value={formatINR(l.principalAmount)} />
-          <Tile label="Recovered" value={formatINR(l.recoveredAmount)} color="text-[#16a34a]" />
-          <Tile label="Outstanding" value={formatINR(left(l))} color="text-[#dc2626]" />
-        </div>
-        <div className={`${card} p-6`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[18px] font-semibold">
-                {l.employeeName} ({l.code})
-              </h2>
-              <p className="text-[13px] text-[#475569]">{[l.department, l.purpose].filter(Boolean).join(' • ')}</p>
-            </div>
-            <Badge label={l.status} tone={toneForStatus(l.status)} />
-          </div>
-          <div className="mt-4">
-            <div className="flex justify-between text-[12px] text-[#475569]">
-              <span>Recovery progress</span>
-              <span className="font-semibold text-[#0f172a]">{pct}% recovered</span>
-            </div>
-            <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-[#f1f5f9]">
-              <div style={{ width: `${pct}%` }} className="h-full rounded-full bg-[#16a34a]" />
-            </div>
-          </div>
-          <div className="mt-5 grid gap-4 rounded-[8px] bg-[#f8fafc] p-4 text-[13px] sm:grid-cols-4">
-            {[
-              ['EMI', formatINR(l.installmentAmount)],
-              ['Recovery', l.recoveryMode],
-              ['Paid from', state.accounts.find((a) => a.id === l.disbursementAccountId)?.displayName || '—'],
-              ['Given → closes', `${formatDisplayDate(l.disbursementDate)} → ${formatDisplayDate(l.expectedClosureDate)}`],
-            ].map(([k, v]) => (
-              <div key={k}>
-                <p className="text-[12px] text-[#64748b]">{k}</p>
-                <p className="font-semibold">{v}</p>
-              </div>
-            ))}
-          </div>
-          <h3 className="mt-6 text-[14px] font-semibold">Repayment history</h3>
-          <Table className="mt-3 rounded-[8px] border border-[#e2e8f0]" heads={['Date', 'Channel', 'Reference', 'Details', 'Amount>']} empty={!l.events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
-            {l.events.map((e) => (
-              <tr key={e.id}>
-                <td className="whitespace-nowrap px-5 py-3">{formatDisplayDate(e.date)}</td>
-                <td className="px-5 py-3">{e.channel}</td>
-                <td className="px-5 py-3 font-mono text-[12px]">{e.utr || '—'}</td>
-                <td className="px-5 py-3 text-[#475569]">{e.remarks}</td>
-                <td className="whitespace-nowrap px-5 py-3 text-right font-semibold text-[#16a34a]">+ {formatINR(e.amount)}</td>
+          )}
+          <RowMenu label="More actions" items={[{ label: 'Delete', danger: true, onClick: () => void remove(l) }]} />
+        </PageHead>
+        <Section>
+          <Facts
+            cols="sm:grid-cols-2 lg:grid-cols-3"
+            items={[
+              ['Loan ID', l.code],
+              ['Monthly Installment (EMI)', formatINR(l.installmentAmount)],
+              ['Recovery Mode', l.recoveryMode],
+              ['Disbursement Date', formatDisplayDate(l.disbursementDate)],
+              ['Expected Closure', formatDisplayDate(l.expectedClosureDate)],
+              ['Disbursed From', account(l.disbursementAccountId)],
+              ['Interest Rate', `${l.interestRate}% p.a.`],
+              ['Tenure', `${l.tenureMonths} Months`],
+              ['Purpose', l.purpose],
+            ]}
+          />
+        </Section>
+        <Strip
+          items={[
+            { label: 'Disbursed Principal', value: formatINR(l.principalAmount) },
+            { label: 'Amount Recovered', value: formatINR(l.recoveredAmount), color: 'text-[#15803d]' },
+            { label: 'Outstanding Principal', value: formatINR(left(l)), color: 'text-[#b45309]' },
+          ]}
+        />
+        <div className={`${card} overflow-hidden`}>
+          <h3 className="px-4 py-4 text-[14px] font-semibold">Repayment History & Payroll Recovery</h3>
+          <Table heads={['Date & Ref', 'Channel', 'Account', 'Remarks', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
+            {events.map((e) => (
+              <tr
+                key={e.id}
+                className={rowCls}
+                onClick={() => {
+                  setSelectedTxnId(e.id);
+                  setActivePage('transactions');
+                }}
+              >
+                <td className="whitespace-nowrap">
+                  <Two a={formatDisplayDate(e.date)} b={e.utr} mono />
+                </td>
+                <td>{e.channel}</td>
+                <td>{account(e.accountId) || '—'}</td>
+                <td className="text-[#475569]">{e.remarks}</td>
+                <td className="whitespace-nowrap text-right font-medium text-[#15803d]">+ {formatINR(e.amount)}</td>
               </tr>
             ))}
             {l.openingRecovered > 0 && (
               <tr>
-                <td className="px-5 py-3 text-[#475569]" colSpan={4}>
+                <td className="px-4 py-3 text-[#475569]" colSpan={4}>
                   Recovered before it was added here
                 </td>
-                <td className="px-5 py-3 text-right font-semibold text-[#16a34a]">+ {formatINR(l.openingRecovered)}</td>
+                <td className="px-4 py-3 text-right font-medium text-[#15803d]">+ {formatINR(l.openingRecovered)}</td>
               </tr>
             )}
           </Table>
         </div>
-        {modals}
+        {modal}
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
-          <SearchBox label="Search employee loans" value={search} onChange={setSearch} />
-          <FilterSelect label="Status" value={status} onChange={setStatus} options={[['all', 'All status'], ['Active', 'Active'], ['Closed', 'Closed']]} />
-        </div>
-        <button type="button" onClick={() => setAdding(true)} className={primaryBtn}>
+    <div className="space-y-5">
+      <Toolbar label="Search employee loans" search={search} onSearch={setSearch}>
+        <FilterSelect label="Status" value={status} onChange={setStatus} options={[['all', 'All Status'], ['Active', 'Active'], ['Closed', 'Closed']]} />
+        <button type="button" onClick={() => setAdding('new')} className={primaryBtn}>
           <Plus className="h-4 w-4" /> Add New
         </button>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Tile label="Total given" value={formatINR(given)} />
-        <Tile label="Recovered" value={formatINR(got)} color="text-[#16a34a]" />
-        <Tile label="Outstanding" value={formatINR(given - got)} color="text-[#dc2626]" />
-      </div>
+      </Toolbar>
+      <Strip
+        items={[
+          { label: 'Total Disbursed', value: formatINR(given) },
+          { label: 'Recovered', value: formatINR(got), color: 'text-[#15803d]' },
+          { label: 'Outstanding Balance', value: formatINR(given - got), color: 'text-[#b45309]' },
+        ]}
+      />
       <Table
         className={card}
-        heads={['Loan & employee', 'Closes', 'Last entry', 'Status', 'Loan>', 'Outstanding>', '>']}
-        empty={!rows.length && (mine.length ? <EmptyState title="Nothing matches" text="Try another search or filter." /> : <EmptyState title="No employee loans yet" text="Add a new loan or one you have already given, then record each EMI." action={{ label: 'Add loan', onClick: () => setAdding(true) }} />)}
+        heads={['Loan ID', 'Employee', 'Closure', 'Loan amount', 'Outstanding', 'EMI', 'Last Entry', 'Status', 'Action>']}
+        empty={!rows.length && (mine.length ? <EmptyState title="Nothing matches" text="Try another search or filter." /> : <EmptyState title="No employee loans yet" text="Add a new loan or one you have already given, then record each EMI." action={{ label: 'Add New', onClick: () => setAdding('new') }} />)}
       >
         {rows.map((x) => (
-          <tr key={x.id} onClick={() => setOpenId(x.id)} className="cursor-pointer hover:bg-[#f8fafc]">
-            <td className="px-5 py-4">
-              <span className="font-mono text-[12px] font-semibold text-[#004cb6]">{x.code}</span>
-              <p className="font-medium">{x.employeeName}</p>
-              <p className="text-[11px] text-[#64748b]">EMI {formatINR(x.installmentAmount)} a month</p>
+          <tr key={x.id} onClick={() => setOpenId(x.id)} className={rowCls}>
+            <td className="whitespace-nowrap font-medium">{x.code}</td>
+            <td className="font-medium text-[#004cb6]">{x.employeeName}</td>
+            <td className="whitespace-nowrap">{formatMonthLabel(x.expectedClosureDate.slice(0, 7))}</td>
+            <td className="whitespace-nowrap font-medium">{formatINR(x.principalAmount)}</td>
+            <td className="whitespace-nowrap font-medium">{formatINR(left(x))}</td>
+            <td className="whitespace-nowrap">{formatINR(x.installmentAmount)}</td>
+            <td className="whitespace-nowrap">{formatMonthLabel((x.events[0]?.date || x.disbursementDate).slice(0, 7))}</td>
+            <td>
+              <Badge label={x.status} tone={tone(x.status)} />
             </td>
-            <td className="whitespace-nowrap px-5 py-4 text-[#475569]">{formatDisplayDate(x.expectedClosureDate)}</td>
-            <td className="whitespace-nowrap px-5 py-4 text-[#475569]">{formatDisplayDate(x.events[0]?.date || x.disbursementDate)}</td>
-            <td className="px-5 py-4">
-              <Badge label={x.status} tone={toneForStatus(x.status)} />
-            </td>
-            <td className="whitespace-nowrap px-5 py-4 text-right">{formatINR(x.principalAmount)}</td>
-            <td className="whitespace-nowrap px-5 py-4 text-right font-semibold">{formatINR(left(x))}</td>
-            <td className="px-5 py-4 text-right" onClick={(e) => e.stopPropagation()}>
+            <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
               {x.status === 'Active' ? (
-                <button type="button" onClick={() => setPaying(x)} className="whitespace-nowrap rounded-[6px] border border-[#bfdbfe] bg-[#eff6ff] px-3 py-1 text-[12px] font-medium text-[#004cb6] hover:bg-[#dbeafe]">
-                  Record EMI
+                <button type="button" onClick={() => setPaying(x)} className={rowBtn}>
+                  Record Repayment
                 </button>
               ) : (
-                <span className="text-[12px] text-[#64748b]">Done</span>
+                <button type="button" onClick={() => setOpenId(x.id)} className={rowBtn}>
+                  View
+                </button>
               )}
             </td>
           </tr>
         ))}
       </Table>
-      {modals}
+      {modal}
     </div>
   );
 };

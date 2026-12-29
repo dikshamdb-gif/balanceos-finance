@@ -1,13 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Download, Pencil, Plus } from 'lucide-react';
+import { ArrowLeftRight, Check, CreditCard, Landmark, Plus, Wallet } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { IFSC_RE, cashLegs, effectOn, inPeriod } from '../../lib/ledger';
 import type { AccountType, BankAccount } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
-import { TransferForm, useStartCompany } from '../forms/Forms';
-import { Badge, toneForTxnType } from '../ui/Badge';
-import { AccountOptions, BackButton, Choice, EmptyState, Field, FilterSelect, FormFoot, PeriodSelect, SearchBox, Table, Tile, card, plainBtn, primaryBtn, useConfirm, useExport, usePeriods } from '../ui/Kit';
+import { CompanyOptions, TransferForm, useStartCompany } from '../forms/Forms';
+import { Badge } from '../ui/Badge';
+import { AccountOptions, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, RowMenu, SearchBox, Section, Strip, Table, Toolbar, Two, accountTail, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
+
+const KINDS: Array<[AccountType, string, string, typeof Landmark]> = [
+  ['Bank', 'Bank Account', 'Current, savings or overdraft', Landmark],
+  ['Cash', 'Cash / Petty Cash', 'Cash box with a custodian', Wallet],
+  ['Corporate Card', 'Corporate Card', 'Company credit card', CreditCard],
+];
 
 const AccountForm: React.FC<{ account?: BankAccount; onDone: () => void }> = ({ account, onDone }) => {
   const { state, addBankAccount, updateBankAccount, pushToast } = useFinance();
@@ -37,7 +43,7 @@ const AccountForm: React.FC<{ account?: BankAccount; onDone: () => void }> = ({ 
   const opt = (s: string) => s.trim() || undefined;
   return (
     <form
-      className="space-y-4"
+      className="space-y-6"
       onSubmit={(e) => {
         e.preventDefault();
         if (type === 'Bank' && f.ifsc && !IFSC_RE.test(f.ifsc)) return pushToast('IFSC looks wrong. Example: HDFC0000142', 'error');
@@ -67,107 +73,136 @@ const AccountForm: React.FC<{ account?: BankAccount; onDone: () => void }> = ({ 
         if (ok) onDone();
       }}
     >
-      {!account && <Choice label="Account type" options={['Bank', 'Cash', 'Corporate Card']} value={type} onChange={(v) => setType(v as AccountType)} />}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Company">
-          <select value={f.company} onChange={(e) => set({ company: e.target.value })}>
-            {state.companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
+      <PageHead title={account ? `Edit ${account.displayName}` : 'Add New Account'} onBack={onDone} />
+      {!account && (
+        <Section title="1. Select Account Type">
+          <div className="grid gap-4 sm:grid-cols-3">
+            {KINDS.map(([id, t, d, I]) => (
+              <button key={id} type="button" aria-pressed={type === id} onClick={() => setType(id)} className={`relative flex items-center gap-3 rounded-[8px] border p-4 text-left ${type === id ? 'border-[#0b63e5] bg-[#eff6ff]' : 'border-[#e2e8f0] hover:bg-[#f8fafc]'}`}>
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#e0e7ff] text-[#004cb6]">
+                  <I className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block text-[14px] font-medium">{t}</span>
+                  <span className="mt-0.5 block text-[12px] text-[#475569]">{d}</span>
+                </span>
+                {type === id && (
+                  <span className="absolute right-3 top-3 flex h-4 w-4 items-center justify-center rounded-full bg-[#0b63e5] text-white">
+                    <Check className="h-3 w-3" />
+                  </span>
+                )}
+              </button>
             ))}
-          </select>
-        </Field>
-        <Field label="Name shown in BalanceOS">
-          <input required value={f.name} placeholder={type === 'Bank' ? 'HDFC Current A/C' : type === 'Cash' ? 'Petty cash — Head office' : 'ICICI Corporate Card'} onChange={(e) => set({ name: e.target.value })} />
-        </Field>
-        {type === 'Bank' && (
-          <>
-            <Field label="Bank">
+          </div>
+        </Section>
+      )}
+      <Section title="2. Basic Details & Company Mapping">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Account Display Name">
+            <input required value={f.name} placeholder={type === 'Bank' ? 'HDFC Current A/C' : type === 'Cash' ? 'Petty Cash — Head Office' : 'ICICI Corporate Card'} onChange={(e) => set({ name: e.target.value })} />
+          </Field>
+          <Field label="Company / Entity">
+            <select value={f.company} onChange={(e) => set({ company: e.target.value })}>
+              <CompanyOptions />
+            </select>
+          </Field>
+        </div>
+      </Section>
+      {type === 'Bank' && (
+        <Section title="3. Bank Account Details">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Bank Name">
               <input required value={f.bank} onChange={(e) => set({ bank: e.target.value })} />
             </Field>
-            <Field label="Account type">
+            <Field label="Account Sub-Type">
               <select value={f.sub} onChange={(e) => set({ sub: e.target.value })}>
                 <option>Current Account</option>
                 <option>Overdraft Account</option>
                 <option>Business Savings</option>
               </select>
             </Field>
-            <Field label="Account number">
+            <Field label="Account Holder Name">
+              <input value={f.holder} onChange={(e) => set({ holder: e.target.value })} />
+            </Field>
+            <Field label="Account Number">
               <input required inputMode="numeric" pattern="[0-9]{6,20}" title="6 to 20 digits" value={f.number} onChange={(e) => set({ number: e.target.value.replace(/\s/g, '') })} />
             </Field>
-            <Field label="IFSC">
-              <input required maxLength={11} value={f.ifsc} onChange={(e) => set({ ifsc: e.target.value.toUpperCase().trim() })} />
-            </Field>
-            <Field label="Account holder (optional)">
-              <input value={f.holder} onChange={(e) => set({ holder: e.target.value })} />
+            <Field label="IFSC Code">
+              <input required maxLength={11} placeholder="HDFC0000142" value={f.ifsc} onChange={(e) => set({ ifsc: e.target.value.toUpperCase().trim() })} />
             </Field>
             <Field label="UPI ID (optional)">
               <input value={f.upi} onChange={(e) => set({ upi: e.target.value })} />
             </Field>
-          </>
-        )}
-        {type === 'Cash' && (
-          <>
-            <Field label="Kept by">
+          </div>
+        </Section>
+      )}
+      {type === 'Cash' && (
+        <Section title="3. Cash Box & Custodian">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Custodian">
               <input required value={f.custodian} onChange={(e) => set({ custodian: e.target.value })} />
             </Field>
             <Field label="Location (optional)">
               <input value={f.branch} onChange={(e) => set({ branch: e.target.value })} />
             </Field>
-          </>
-        )}
-        {type === 'Corporate Card' && (
-          <>
-            <Field label="Card issuer">
-              <input required value={f.issuer} onChange={(e) => set({ issuer: e.target.value })} />
-            </Field>
-            <Field label="Last 4 digits">
-              <input required inputMode="numeric" maxLength={4} value={f.last4} onChange={(e) => set({ last4: e.target.value })} />
-            </Field>
-            <Field label="Credit limit (₹)">
-              <input type="number" min="1" required value={f.limit} onChange={(e) => set({ limit: e.target.value })} />
-            </Field>
-            <Field label="Bill due day (optional)">
-              <input value={f.due} placeholder="15th of every month" onChange={(e) => set({ due: e.target.value })} />
-            </Field>
-            <Field label="Card holder (optional)" className="sm:col-span-2">
-              <input value={f.holder} onChange={(e) => set({ holder: e.target.value })} />
-            </Field>
-          </>
-        )}
-        <Field label={type === 'Corporate Card' ? 'Used so far (₹)' : 'Opening balance (₹)'} hint="Before any entry recorded here. Entries then add to it.">
-          <input type="number" step="0.01" required value={f.opening} onChange={(e) => set({ opening: e.target.value })} />
-        </Field>
-        <Field label="As on">
-          <input type="date" required value={f.asOf} onChange={(e) => set({ asOf: e.target.value })} />
-        </Field>
-        {type === 'Cash' && !account && (
-          <>
-            <Field label="Also top up from a bank (optional)">
-              <select value={f.topFrom} onChange={(e) => set({ topFrom: e.target.value })}>
-                <AccountOptions only={(a) => a.type === 'Bank'} />
-              </select>
-            </Field>
+            {!account && (
+              <Field label="Replenish From (optional)">
+                <select value={f.topFrom} onChange={(e) => set({ topFrom: e.target.value })}>
+                  <AccountOptions only={(a) => a.type === 'Bank'} />
+                </select>
+              </Field>
+            )}
             {f.topFrom && (
-              <Field label="Top-up amount (₹)">
+              <Field label="Replenish Amount (₹)">
                 <input type="number" min="1" required value={f.topAmount} onChange={(e) => set({ topAmount: e.target.value })} />
               </Field>
             )}
-          </>
-        )}
-      </div>
-      <FormFoot onCancel={onDone} save={account ? 'Save changes' : 'Add account'} />
+          </div>
+        </Section>
+      )}
+      {type === 'Corporate Card' && (
+        <Section title="3. Corporate Card Details">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Card Issuer">
+              <input required value={f.issuer} onChange={(e) => set({ issuer: e.target.value })} />
+            </Field>
+            <Field label="Cardholder">
+              <input value={f.holder} onChange={(e) => set({ holder: e.target.value })} />
+            </Field>
+            <Field label="Last 4 Digits">
+              <input required inputMode="numeric" maxLength={4} value={f.last4} onChange={(e) => set({ last4: e.target.value })} />
+            </Field>
+            <Field label="Credit Limit (₹)">
+              <input type="number" min="1" required value={f.limit} onChange={(e) => set({ limit: e.target.value })} />
+            </Field>
+            <Field label="Statement Due Day">
+              <input value={f.due} placeholder="15th of every month" onChange={(e) => set({ due: e.target.value })} />
+            </Field>
+          </div>
+        </Section>
+      )}
+      <Section title="4. Opening Balance & Preferences">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={type === 'Corporate Card' ? 'Used so far (₹)' : 'Opening Balance (₹)'} hint="Before the entries recorded here">
+            <input type="number" step="0.01" required value={f.opening} onChange={(e) => set({ opening: e.target.value })} />
+          </Field>
+          <Field label="As-of Date">
+            <input type="date" required value={f.asOf} onChange={(e) => set({ asOf: e.target.value })} />
+          </Field>
+        </div>
+      </Section>
+      <FormFoot onCancel={onDone} />
     </form>
   );
 };
 
 export const BankingPage: React.FC = () => {
-  const { state, updateBankAccount, deleteBankAccount, setSelectedTxnId, setActivePage } = useFinance();
+  const { state, setSelectedCompanyId, updateBankAccount, deleteBankAccount, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
   const [search, setSearch] = useState('');
+  const [find, setFind] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
   const [period, setPeriod] = useState('all');
   const [openId, setOpenId] = useState<string | null>(null);
@@ -198,180 +233,144 @@ export const BankingPage: React.FC = () => {
       .reverse();
   }, [acc, state.transactions]);
 
-  const modals = (
-    <>
-      <Modal open={form !== null} onClose={() => setForm(null)} title={form === 'edit' ? 'Edit account' : 'Add account'} subtitle={form === 'edit' ? undefined : 'Bank account, cash box or company card'}>
-        <AccountForm account={form === 'edit' ? acc : undefined} onDone={() => setForm(null)} />
-      </Modal>
-      <Modal open={transfer !== null} onClose={() => setTransfer(null)} title="Transfer funds" subtitle="Between your own accounts, or to pay a card bill">
-        <TransferForm {...transfer} onDone={() => setTransfer(null)} onCancel={() => setTransfer(null)} />
-      </Modal>
-    </>
+  const isCard = acc?.type === 'Corporate Card';
+  const pay = (a: BankAccount) => setTransfer(a.type === 'Corporate Card' ? { to: a.id, amount: a.balance || undefined } : { from: a.id });
+  const remove = async (a: BankAccount) => {
+    if (await confirm({ title: `Delete ${a.displayName}?`, text: 'Only an account without entries can be deleted. This can not be undone.', confirmLabel: 'Delete account', danger: true })) if (deleteBankAccount(a.id)) setOpenId(null);
+  };
+  const used = (a: BankAccount) => state.transactions.some((t) => t.accountId === a.id || t.toAccountId === a.id);
+  const more = (a: BankAccount) => [
+    { label: 'View Ledger', onClick: () => setOpenId(a.id) },
+    { label: 'Edit', onClick: () => (setOpenId(a.id), setForm('edit')) },
+    used(a) ? { label: a.archived ? 'Bring back' : 'Archive', onClick: () => updateBankAccount(a.id, { archived: !a.archived }) } : { label: 'Delete', danger: true, onClick: () => void remove(a) },
+  ];
+  const modal = (
+    <Modal open={transfer !== null} onClose={() => setTransfer(null)} title="Transfer Funds" subtitle="Move funds between bank or cash accounts" maxWidthClass="max-w-[480px]">
+      <TransferForm {...transfer} onDone={() => setTransfer(null)} onCancel={() => setTransfer(null)} />
+    </Modal>
   );
+  const about = (a: BankAccount) => (a.type === 'Bank' ? `•••• ${accountTail(a) || '—'} • IFSC ${a.ifsc || '—'}` : a.type === 'Cash' ? `Custodian: ${a.custodian || '—'}` : `${a.cardIssuer || 'Card'} •••• ${a.last4} • Limit ${formatINR(a.creditLimit || 0)}`);
+  const companyOf = (a: BankAccount) => state.companies.find((c) => c.id === a.companyId)?.name || '—';
 
+  if (form) return <AccountForm account={form === 'edit' ? acc : undefined} onDone={() => setForm(null)} />;
   if (acc) {
-    const shown = lines.filter((l) => inPeriod(l.t.date, period, periods.start));
-    const legs = shown.flatMap((l) => cashLegs(l.t).filter((x) => x.accountId === acc.id));
-    const total = (d: 'in' | 'out') => legs.filter((x) => x.direction === d).reduce((n, x) => n + x.amount, 0);
-    const isCard = acc.type === 'Corporate Card';
+    const q = find.trim().toLowerCase();
+    const inMonth = lines.filter((l) => inPeriod(l.t.date, period, periods.start));
+    const shown = inMonth.filter((l) => !q || `${l.t.party} ${l.t.remarks} ${l.t.txnCode} ${l.t.utr || ''} ${l.t.amount}`.toLowerCase().includes(q));
+    const legs = inMonth.flatMap((l) => cashLegs(l.t).filter((x) => x.accountId === acc.id));
+    const total = (d: 'in' | 'out') => formatINR(legs.filter((x) => x.direction === d).reduce((n, x) => n + x.amount, 0));
     return (
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <BackButton onClick={() => setOpenId(null)} label="Back to Banking" />
-          <div className="flex flex-wrap gap-2">
-            <button type="button" className={plainBtn} onClick={() => setTransfer(isCard ? { to: acc.id, amount: acc.balance || undefined } : { from: acc.id })}>
-              <ArrowLeftRight className="h-4 w-4" /> {isCard ? 'Pay bill' : 'Transfer'}
-            </button>
-            <button type="button" className={plainBtn} onClick={() => setForm('edit')}>
-              <Pencil className="h-4 w-4" /> Edit
-            </button>
-            {lines.length ? (
-              <button type="button" className={plainBtn} onClick={() => updateBankAccount(acc.id, { archived: !acc.archived })}>
-                {acc.archived ? 'Bring back' : 'Archive'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={plainBtn}
-                onClick={async () => {
-                  if (await confirm({ title: `Delete ${acc.displayName}?`, text: 'It has no entries. This can not be undone.', confirmLabel: 'Delete account', danger: true })) if (deleteBankAccount(acc.id)) setOpenId(null);
+      <div className="space-y-5">
+        <PageHead
+          title={acc.displayName}
+          onBack={() => setOpenId(null)}
+          sub={`${about(acc)} • ${companyOf(acc)}${acc.upiId ? ` • ${acc.upiId}` : ''}${acc.statementDueDay ? ` • Due ${acc.statementDueDay}` : ''}`}
+          chips={
+            <>
+              <Badge label={acc.type} tone="blue" />
+              <Badge label={acc.archived ? 'Archived' : 'Active'} tone={acc.archived ? 'slate' : 'green'} />
+            </>
+          }
+        >
+          <button type="button" className={plainBtn} onClick={() => exportCsv(`statement-${acc.displayName.replace(/\W+/g, '-')}`, ['Date', 'Code', 'Party', 'Details', 'Reference', 'Change', 'Balance'], shown.map((l) => [l.t.date, l.t.txnCode, l.t.party, l.t.remarks, l.t.utr || '', l.effect, l.after]))}>
+            Export
+          </button>
+          <button type="button" className={primaryBtn} onClick={() => pay(acc)}>
+            <ArrowLeftRight className="h-4 w-4" /> {isCard ? 'Pay Bill' : 'Transfer'}
+          </button>
+          <RowMenu label="More actions" items={more(acc).slice(1)} />
+        </PageHead>
+        <Strip
+          items={[
+            { label: isCard ? 'Used Amount' : 'Available Balance', value: formatINR(acc.balance), color: acc.balance < 0 ? 'text-[#b91c1c]' : undefined },
+            { label: 'Credit', value: total('in'), color: 'text-[#15803d]' },
+            { label: 'Debit', value: total('out'), color: 'text-[#b91c1c]' },
+          ]}
+        />
+        <div className="flex flex-wrap justify-between gap-3">
+          <SearchBox label="Search this account" value={find} onChange={setFind} />
+          <MonthPager value={period} onChange={setPeriod} />
+        </div>
+        <Table className={card} heads={['Date & Voucher', 'Party / Vendor', 'Description', isCard ? 'Used after>' : 'Balance>', 'Amount>']} empty={!shown.length && <EmptyState title="No entries here" text="Try another month or search." />}>
+          {shown.map(({ t, effect, after }) => {
+            const good = isCard ? effect < 0 : effect > 0;
+            return (
+              <tr
+                key={t.id}
+                onClick={() => {
+                  setSelectedTxnId(t.id);
+                  setActivePage('transactions');
                 }}
+                className={rowCls}
               >
-                Delete
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Tile label={`${acc.displayName} • ${isCard ? 'Used' : 'Balance now'}`} value={formatINR(acc.balance)} note={isCard && acc.creditLimit ? `of ${formatINR(acc.creditLimit)}` : undefined} color={acc.balance < 0 ? 'text-[#dc2626]' : undefined} />
-          <Tile label={isCard ? 'Paid to card' : 'Money in'} note={periods.label(period)} value={`+ ${formatINR(total('in'))}`} color="text-[#16a34a]" />
-          <Tile label={isCard ? 'Spent on card' : 'Money out'} note={periods.label(period)} value={`- ${formatINR(total('out'))}`} color="text-[#dc2626]" />
-        </div>
-        <div className={`${card} grid gap-4 p-5 text-[13px] sm:grid-cols-4`}>
-          {(isCard
-            ? [['Issuer', acc.cardIssuer], ['Card', `•••• ${acc.last4 || ''}`], ['Holder', acc.holderName], ['Bill due', acc.statementDueDay]]
-            : acc.type === 'Cash'
-            ? [['Kept by', acc.custodian], ['Location', acc.branchLocation], ['Opening balance', formatINR(acc.openingBalance)], ['As on', formatDisplayDate(acc.asOfDate)]]
-            : [['Account number', acc.accountNumber], ['IFSC', acc.ifsc], ['UPI', acc.upiId], ['Opening balance', `${formatINR(acc.openingBalance)} on ${formatDisplayDate(acc.asOfDate)}`]]
-          ).map(([k, v]) => (
-            <div key={k}>
-              <p className="text-[12px] text-[#64748b]">{k}</p>
-              <p className="break-all font-medium">{v || '—'}</p>
-            </div>
-          ))}
-        </div>
-        <div className={card}>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-5 py-4">
-            <h2 className="text-[16px] font-semibold">Account statement</h2>
-            <div className="flex gap-2">
-              <PeriodSelect value={period} onChange={setPeriod} />
-              <button
-                type="button"
-                className={plainBtn}
-                onClick={() => exportCsv(`statement-${acc.displayName.replace(/\W+/g, '-')}`, ['Date', 'Code', 'Party', 'Details', 'Reference', 'Change', 'Balance'], shown.map((l) => [l.t.date, l.t.txnCode, l.t.party, l.t.remarks, l.t.utr || '', l.effect, l.after]))}
-              >
-                <Download className="h-4 w-4" /> Export
-              </button>
-            </div>
-          </div>
-          <Table heads={['Date & ref', 'Party', 'Type', 'Amount>', isCard ? 'Used after>' : 'Balance after>']} empty={!shown.length && <EmptyState title="No entries in this period" />}>
-            {shown.map(({ t, effect, after }) => {
-              const good = isCard ? effect < 0 : effect > 0;
-              return (
-                <tr
-                  key={t.id}
-                  onClick={() => {
-                    setSelectedTxnId(t.id);
-                    setActivePage('transactions');
-                  }}
-                  className="cursor-pointer hover:bg-[#f8fafc]"
-                >
-                  <td className="whitespace-nowrap px-5 py-3">
-                    <p className="font-medium">{formatDisplayDate(t.date)}</p>
-                    <p className="font-mono text-[11px] text-[#64748b]">{t.utr || t.txnCode}</p>
-                  </td>
-                  <td className="px-5 py-3">
-                    <p className="font-medium">{t.party || 'Not categorized'}</p>
-                    <p className="text-[12px] text-[#64748b]">{t.remarks}</p>
-                  </td>
-                  <td className="px-5 py-3">
-                    <Badge label={t.type} tone={toneForTxnType(t.type)} />
-                  </td>
-                  <td className={`whitespace-nowrap px-5 py-3 text-right font-semibold ${good ? 'text-[#16a34a]' : 'text-[#dc2626]'}`}>
-                    {good ? '+' : '-'} {formatINR(Math.abs(effect))}
-                  </td>
-                  <td className="whitespace-nowrap px-5 py-3 text-right">{formatINR(after)}</td>
-                </tr>
-              );
-            })}
-          </Table>
-        </div>
-        {modals}
+                <td className="whitespace-nowrap">
+                  <Two a={formatDisplayDate(t.date)} b={t.utr || t.txnCode} mono />
+                </td>
+                <td className="font-medium">{t.party || 'Not categorized'}</td>
+                <td className="text-[#475569]">{t.remarks}</td>
+                <td className="whitespace-nowrap text-right">{formatINR(after)}</td>
+                <td className={`whitespace-nowrap text-right font-medium ${good ? 'text-[#15803d]' : 'text-[#b91c1c]'}`}>
+                  {good ? '+' : '-'} {formatINR(Math.abs(effect))}
+                </td>
+              </tr>
+            );
+          })}
+        </Table>
+        {modal}
       </div>
     );
   }
 
+  const n = (t: AccountType, one: string) => `${count(t)} ${one}${count(t) === 1 ? '' : 's'}`;
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
-          <SearchBox label="Search accounts" value={search} onChange={setSearch} />
-          <FilterSelect label="Account type" value={typeFilter} onChange={setTypeFilter} options={[['all', 'All types'], ['Bank', 'Bank'], ['Cash', 'Cash'], ['Corporate Card', 'Corporate Card'], ['archived', 'Archived']]} />
-        </div>
-        <div className="flex gap-2.5">
-          <button type="button" onClick={() => setTransfer({})} className={plainBtn}>
-            <ArrowLeftRight className="h-4 w-4" /> Transfer
-          </button>
-          <button type="button" onClick={() => setForm('add')} className={primaryBtn}>
-            <Plus className="h-4 w-4" /> Add New
-          </button>
-        </div>
-      </div>
-
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Tile label="In bank accounts" note={`${count('Bank')} accounts`} value={formatINR(sum('Bank'))} />
-        <Tile label="Cash in hand" note={`${count('Cash')} cash boxes`} value={formatINR(sum('Cash'))} />
-        <Tile label="Used on cards" note={`${count("Corporate Card")} card${count("Corporate Card") === 1 ? "" : "s"}`} value={formatINR(sum('Corporate Card'))} color="text-[#dc2626]" />
-      </div>
-
+    <div className="space-y-5">
+      <Toolbar label="Search accounts" search={search} onSearch={setSearch}>
+        <FilterSelect label="Company" value={state.selectedCompanyId} onChange={setSelectedCompanyId} options={[['all', 'All Company'], ...state.companies.map((c) => [c.id, c.name] as [string, string])]} />
+        <FilterSelect label="Account type" value={typeFilter} onChange={setTypeFilter} options={[['all', 'All Type'], ['Bank', 'Bank'], ['Cash', 'Cash'], ['Corporate Card', 'Corporate Card'], ['archived', 'Archived']]} />
+        <button type="button" onClick={() => setTransfer({})} className={plainBtn}>
+          <ArrowLeftRight className="h-4 w-4" /> Transfer
+        </button>
+        <button type="button" onClick={() => setForm('add')} className={primaryBtn}>
+          <Plus className="h-4 w-4" /> Add New
+        </button>
+      </Toolbar>
+      <Strip
+        items={[
+          { label: 'Total Available Amount', note: n('Bank', 'Bank account'), value: formatINR(sum('Bank')) },
+          { label: 'Total Available Amount', note: n('Cash', 'Cash account'), value: formatINR(sum('Cash')) },
+          ...(count('Corporate Card') ? [{ label: 'Card Dues', note: n('Corporate Card', 'Card'), value: formatINR(sum('Corporate Card')), color: 'text-[#b91c1c]' }] : []),
+        ]}
+      />
       <Table
         className={card}
-        heads={['Account', 'Company', 'Type', 'Balance>', '>']}
-        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account, cash box or card with its opening balance. Every entry then updates it." action={{ label: 'Add account', onClick: () => setForm('add') }} />)}
+        heads={['Account', 'Company', 'Type', 'Available Balance', 'Action>']}
+        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account, cash box or card with its opening balance." action={{ label: 'Add New', onClick: () => setForm('add') }} />)}
       >
         {accounts.map((a) => (
-          <tr key={a.id} onClick={() => setOpenId(a.id)} className="cursor-pointer hover:bg-[#f8fafc]">
-            <td className="px-5 py-4">
-              <p className="font-semibold">{a.displayName}</p>
-              <p className="mt-0.5 text-[12px] text-[#64748b]">
-                {a.type === 'Bank' ? `•••• ${a.accountNumber?.slice(-4) || '—'} • ${a.ifsc || 'No IFSC'}` : a.type === 'Cash' ? `Kept by ${a.custodian || '—'}` : `${a.cardIssuer || 'Card'} •••• ${a.last4}`}
-              </p>
+          <tr key={a.id} onClick={() => setOpenId(a.id)} className={rowCls}>
+            <td>
+              <Two a={a.displayName} b={about(a)} />
             </td>
-            <td className="px-5 py-4 text-[#475569]">{state.companies.find((c) => c.id === a.companyId)?.name || '—'}</td>
-            <td className="px-5 py-4">
-              <Badge label={a.type} tone={a.type === 'Bank' ? 'blue' : a.type === 'Cash' ? 'green' : 'purple'} />
+            <td>{companyOf(a)}</td>
+            <td>
+              <Badge label={a.type} tone={a.type === 'Bank' ? 'blue' : a.type === 'Cash' ? 'green' : 'amber'} />
             </td>
-            <td className="whitespace-nowrap px-5 py-4 text-right">
-              <span className={`font-semibold ${a.type === 'Corporate Card' || a.balance < 0 ? 'text-[#dc2626]' : ''}`}>
-                {formatINR(a.balance)}
-                {a.type === 'Corporate Card' && ' used'}
-              </span>
-              {a.type === 'Corporate Card' && <p className="text-[11px] text-[#64748b]">of {formatINR(a.creditLimit || 0)} limit</p>}
+            <td className={`whitespace-nowrap font-medium ${a.type === 'Corporate Card' || a.balance < 0 ? 'text-[#b91c1c]' : ''}`}>
+              {formatINR(a.balance)}
+              {a.type === 'Corporate Card' && ' due'}
             </td>
-            <td className="whitespace-nowrap px-5 py-4 text-right" onClick={(e) => e.stopPropagation()}>
+            <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
               {a.type === 'Corporate Card' && a.balance > 0 && (
-                <button type="button" onClick={() => setTransfer({ to: a.id, amount: a.balance })} className="mr-3 rounded-[6px] border border-[#bfdbfe] bg-[#eff6ff] px-2.5 py-1 text-[11px] font-medium text-[#004cb6] hover:bg-[#dbeafe]">
-                  Pay bill
+                <button type="button" onClick={() => pay(a)} className={`${rowBtn} mr-2`}>
+                  Pay Bill
                 </button>
               )}
-              <button type="button" onClick={() => setOpenId(a.id)} className="text-[12px] font-medium text-[#004cb6] hover:underline">
-                View ledger →
-              </button>
+              <RowMenu label={`Actions for ${a.displayName}`} items={more(a)} />
             </td>
           </tr>
         ))}
       </Table>
-      {modals}
+      {modal}
     </div>
   );
 };

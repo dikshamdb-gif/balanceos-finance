@@ -6,9 +6,9 @@ const TONE_CLASSES: Record<Tone, string> = {
   green: 'bg-[#dcfce7] text-[#15803d]',
   red: 'bg-[#fee2e2] text-[#991b1b]',
   amber: 'bg-[#fef3c7] text-[#92400e]',
-  blue: 'bg-[#dbeafe] text-[#1d4ed8]',
+  blue: 'bg-[#e0e7ff] text-[#1e40af]',
   indigo: 'bg-[#e0e7ff] text-[#3730a3]',
-  purple: 'bg-[#f3e8ff] text-[#6b21a8]',
+  purple: 'bg-[#e0e7ff] text-[#3730a3]',
   slate: 'bg-[#f1f5f9] text-[#334155]',
 };
 
@@ -18,7 +18,7 @@ export const Badge: React.FC<{ label: string; tone?: Tone; className?: string }>
   className = '',
 }) => (
   <span
-    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold tracking-[0.1px] whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
+    className={`inline-flex items-center rounded-full px-2 py-[2px] text-[11px] font-semibold whitespace-nowrap ${TONE_CLASSES[tone]} ${className}`}
   >
     {label}
   </span>

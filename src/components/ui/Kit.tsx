@@ -1,25 +1,27 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
-import { ArrowLeft, Paperclip, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MoreVertical, Upload, X } from 'lucide-react';
+import { Icon } from './Icon';
 import { useFinance } from '../../context/FinanceContext';
 import { ATTACHMENT_ACCEPT, attachmentUrl, saveFile, uploadAttachment } from '../../lib/platform';
 import { fyLabel, fyMonths, fyStartMonth, fyYearOf } from '../../lib/ledger';
-import { currentMonthISO, formatINR, formatMonthLabel, toCSV, todayISO } from '../../utils/format';
+import { currentMonthISO, formatINR, formatMonthLabel, shiftMonth, toCSV, todayISO } from '../../utils/format';
 import { Modal } from './Modal';
 
-export const inputCls = 'w-full rounded-[8px] border border-[#e2e8f0] bg-white px-3 py-2 text-[13px] text-[#0f172a]';
-export const primaryBtn = 'inline-flex items-center justify-center gap-1.5 rounded-[8px] bg-[#004cb6] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0b63e5] disabled:cursor-not-allowed disabled:opacity-50';
-export const plainBtn = 'inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#e2e8f0] bg-white px-4 py-2 text-[13px] font-medium text-[#334155] hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50';
-export const dangerBtn = 'inline-flex items-center justify-center gap-1.5 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2 text-[13px] font-medium text-[#dc2626] hover:bg-[#fee2e2]';
+export const inputCls = 'h-[38px] w-full rounded-[8px] border border-[#e2e8f0] bg-white px-[9px] text-[14px] text-[#0f172a] placeholder:text-[#94a3b8]';
+export const primaryBtn = 'inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#004cb6] px-3.5 text-[13px] font-medium text-white hover:bg-[#0b63e5] disabled:cursor-not-allowed disabled:opacity-50';
+export const plainBtn = 'inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[#e2e8f0] bg-white px-3.5 text-[13px] font-medium text-[#0f172a] hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50';
+export const dangerBtn = 'inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[#fecaca] bg-white px-3.5 text-[13px] font-medium text-[#b91c1c] hover:bg-[#fef2f2]';
+export const linkBtn = 'text-[12px] font-medium text-[#004cb6] hover:underline';
 
 /** Label + control. Pass one input, select or textarea; it gets the id and the standard look. */
 export const Field: React.FC<{ label: string; hint?: string; className?: string; children: React.ReactElement<{ id?: string; className?: string }> }> = ({ label, hint, className = '', children }) => {
   const id = useId();
   return (
-    <div className={`space-y-1 ${className}`}>
+    <div className={`min-w-0 space-y-1.5 ${className}`}>
       <label htmlFor={id} className="block text-[12px] font-medium text-[#0f172a]">
         {label}
       </label>
-      {React.cloneElement(children, { id, className: `${inputCls} ${children.props.className || ''}` })}
+      {React.cloneElement(children, { id, className: `${inputCls} ${children.type === 'textarea' ? '!h-auto py-2' : ''} ${children.props.className || ''}` })}
       {hint && <p className="text-[11px] text-[#64748b]">{hint}</p>}
     </div>
   );
@@ -105,9 +107,9 @@ export const Toasts: React.FC = () => {
       ref={ref}
       popover="manual"
       aria-live="polite"
-      className="fixed inset-auto bottom-4 right-4 m-0 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-visible border-0 bg-transparent p-0 [&:popover-open]:flex"
+      className="fixed inset-auto left-1/2 top-4 m-0 -translate-x-1/2 max-w-[calc(100vw-2rem)] flex-col gap-2 overflow-visible border-0 bg-transparent p-0 [&:popover-open]:flex"
     >
-      {toasts.map((t) => (
+      {toasts.slice(-1).map((t) => (
         <div key={t.id} className={`flex max-w-[420px] items-start justify-between gap-3 rounded-[10px] border px-4 py-2.5 text-[13px] font-medium shadow-lg ${TOAST_TONE[t.tone]}`}>
           <span>{t.text}</span>
           <button type="button" onClick={() => dismissToast(t.id)} aria-label="Dismiss message" className="mt-0.5 opacity-70 hover:opacity-100">
@@ -124,7 +126,7 @@ export interface Attachment {
   name: string;
   id?: string;
 }
-export const AttachmentField: React.FC<{ value: Attachment | null; onChange: (a: Attachment | null) => void; compact?: boolean; label?: string }> = ({ value, onChange, compact, label = 'Attach bill or receipt' }) => {
+export function useAttach(onChange: (a: Attachment | null) => void) {
   const { pushToast } = useFinance();
   const [busy, setBusy] = useState(false);
   const pick = async (file?: File) => {
@@ -135,27 +137,67 @@ export const AttachmentField: React.FC<{ value: Attachment | null; onChange: (a:
     if ('error' in r) pushToast(r.error, 'error');
     else onChange({ name: file.name, id: r.id });
   };
+  return { busy, pick };
+}
+const FileInput: React.FC<{ busy: boolean; pick: (f?: File) => void; label: string }> = ({ busy, pick, label }) => (
+  <input
+    type="file"
+    aria-label={label}
+    accept={ATTACHMENT_ACCEPT}
+    disabled={busy}
+    className="visually-hidden"
+    onChange={(e) => {
+      pick(e.target.files?.[0]);
+      e.target.value = '';
+    }}
+  />
+);
+/** The drag & drop box under every form. */
+export const AttachmentField: React.FC<{ value: Attachment | null; onChange: (a: Attachment | null) => void }> = ({ value, onChange }) => {
+  const { busy, pick } = useAttach(onChange);
   return (
-    <span className="inline-flex max-w-full items-center gap-1.5">
-      <label
-        className={`inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-dashed border-[#cbd5e1] bg-[#f8fafc] font-medium text-[#475569] focus-within:border-[#004cb6] hover:border-[#004cb6] hover:text-[#004cb6] ${compact ? 'px-2 py-1 text-[11px]' : 'px-3 py-2 text-[13px]'}`}
-      >
-        <Paperclip className="h-3.5 w-3.5 shrink-0" />
-        <span className={`truncate ${compact ? 'max-w-[90px]' : 'max-w-[220px]'}`}>{busy ? 'Uploading…' : value?.name || (compact ? 'Attach' : label)}</span>
-        <input
-          type="file"
-          accept={ATTACHMENT_ACCEPT}
-          disabled={busy}
-          className="visually-hidden"
-          onChange={(e) => {
-            void pick(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
+    <div
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void pick(e.dataTransfer.files[0]);
+      }}
+      className="flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-[8px] border border-dashed border-[#cbd5e1] bg-[#f8fafc] px-4 py-4 text-center"
+    >
+      {value ? (
+        <span className="flex max-w-full items-center gap-2 text-[13px] font-medium">
+          <Icon name="attachment" className="text-[#64748b]" />
+          <span className="truncate">{value.name}</span>
+          <button type="button" onClick={() => onChange(null)} aria-label="Remove attachment" className="text-[#64748b] hover:text-[#b91c1c]">
+            <X className="h-4 w-4" />
+          </button>
+        </span>
+      ) : (
+        <>
+          <Upload className="h-5 w-5 text-[#64748b]" />
+          <p className="text-[13px] font-medium">{busy ? 'Uploading…' : 'Drag & drop your invoice or receipt here'}</p>
+          <p className="text-[11px] text-[#64748b]">PDF, PNG, JPG or CSV</p>
+        </>
+      )}
+      <label className={`${plainBtn} !h-[30px] cursor-pointer !text-[12px]`}>
+        {value ? 'Replace File' : 'Browse File'}
+        <FileInput busy={busy} pick={(f) => void pick(f)} label="Attach a file" />
       </label>
-      {value && !busy && (
-        <button type="button" onClick={() => onChange(null)} aria-label="Remove attachment" className="text-[#64748b] hover:text-[#dc2626]">
-          <X className="h-3.5 w-3.5" />
+    </div>
+  );
+};
+/** Paper-clip only, for table rows. */
+export const AttachmentClip: React.FC<{ value: Attachment | null; onChange: (a: Attachment | null) => void }> = ({ value, onChange }) => {
+  const { busy, pick } = useAttach(onChange);
+  return (
+    <span className="inline-flex items-center gap-1">
+      <label title={value ? value.name : 'Attach a bill'} className={`inline-flex cursor-pointer rounded p-1 focus-within:outline-2 focus-within:outline-[#0b63e5] ${busy ? 'animate-pulse' : ''} ${value ? 'text-[#0b63e5]' : 'text-[#94a3b8] hover:text-[#0b63e5]'}`}>
+        <Icon name="attachment" />
+        <FileInput busy={busy} pick={(f) => void pick(f)} label="Attach a bill" />
+      </label>
+      {value && (
+        <button type="button" onClick={() => onChange(null)} aria-label={`Remove ${value.name}`} className="text-[#94a3b8] hover:text-[#b91c1c]">
+          <X className="h-3 w-3" />
         </button>
       )}
     </span>
@@ -163,17 +205,24 @@ export const AttachmentField: React.FC<{ value: Attachment | null; onChange: (a:
 };
 
 export const AttachmentView: React.FC<{ name?: string; id?: string }> = ({ name, id }) => {
-  if (!name) return <span className="text-[#64748b]">No bill or receipt attached.</span>;
-  if (!id) return <span className="text-[#475569]">{name} (name only, file not stored)</span>;
-  const url = attachmentUrl(id);
-  if (!url) return <span className="text-[#475569]">{name} (file is not in this browser)</span>;
+  if (!name) return <p className="text-[12px] text-[#64748b]">No proof attached.</p>;
+  const url = id ? attachmentUrl(id) : '';
+  const inline = url.startsWith('data:');
   return (
-    <span className="block space-y-2">
-      {/\.(png|jpe?g|webp|gif)$/i.test(name) && <img src={url} alt={name} className="mx-auto max-h-[320px] rounded-[8px] border border-[#e2e8f0]" />}
-      <a href={url} {...(url.startsWith('data:') ? { download: name } : { target: '_blank', rel: 'noreferrer' })} className="font-medium text-[#004cb6] hover:underline">
-        {url.startsWith('data:') ? 'Download' : 'Open'} {name}
-      </a>
-    </span>
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[#e2e8f0] px-3 py-2.5 text-[13px]">
+        <span className="flex min-w-0 items-center gap-2 font-medium">
+          <Icon name="attachment" className="text-[#64748b]" />
+          <span className="truncate">{name}</span>
+        </span>
+        {url && (
+          <a href={url} {...(inline ? { download: name } : { target: '_blank', rel: 'noreferrer' })} className={linkBtn}>
+            {inline ? 'Download' : 'View'}
+          </a>
+        )}
+      </div>
+      {url && /\.(png|jpe?g|webp|gif)$/i.test(name) && <img src={url} alt={name} className="max-h-[320px] rounded-[8px] border border-[#e2e8f0]" />}
+    </div>
   );
 };
 
@@ -214,29 +263,8 @@ export function usePeriods() {
     fyMonths: (y: number) => fyMonths(y, start),
   };
 }
-export const PeriodSelect: React.FC<{ value: string; onChange: (v: string) => void; className?: string }> = ({ value, onChange, className = '' }) => {
-  const p = usePeriods();
-  return (
-    <select aria-label="Period" value={value} onChange={(e) => onChange(e.target.value)} className={`rounded-[8px] border border-[#e2e8f0] bg-white px-3 py-2 text-[13px] font-medium text-[#0f172a] ${className}`}>
-      <option value="all">All time</option>
-      <optgroup label="Year">
-        {p.years.map((y) => (
-          <option key={y} value={`fy:${y}`}>
-            {p.fyLabel(y)}
-          </option>
-        ))}
-      </optgroup>
-      <optgroup label="Month">
-        {p.months.map((m) => (
-          <option key={m} value={m}>
-            {formatMonthLabel(m)}
-          </option>
-        ))}
-      </optgroup>
-    </select>
-  );
-};
 
+export const accountTail = (a: { accountNumber?: string; last4?: string }) => a.last4 || a.accountNumber?.slice(-4) || '';
 export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; companyId: string }) => boolean }> = ({ only = () => true }) => {
   const { state } = useFinance();
   return (
@@ -246,8 +274,8 @@ export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; c
         .filter((a) => !a.archived && only(a))
         .map((a) => (
           <option key={a.id} value={a.id}>
-            {a.displayName} ({a.type === 'Corporate Card' ? 'used ' : ''}
-            {formatINR(a.balance)})
+            {a.displayName}
+            {accountTail(a) && ` (•••• ${accountTail(a)})`}
           </option>
         ))}
     </>
@@ -255,15 +283,15 @@ export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; c
 };
 
 /* ---------- Page furniture ---------- */
-export const card = 'rounded-[12px] border border-[#e2e8f0] bg-white shadow-xs';
+export const card = 'rounded-[12px] border border-[#e2e8f0] bg-white';
 export const SearchBox: React.FC<{ value: string; onChange: (v: string) => void; label: string; placeholder?: string }> = ({ value, onChange, label, placeholder }) => (
-  <div className="flex h-[36px] w-full items-center gap-2 rounded-[8px] border border-[#e2e8f0] bg-white px-3 sm:w-[260px]">
-    <Search className="h-4 w-4 shrink-0 text-[#64748b]" />
-    <input type="search" aria-label={label} placeholder={placeholder || 'Search for anything'} value={value} onChange={(e) => onChange(e.target.value)} className="w-full bg-transparent text-[13px] focus:outline-none" />
+  <div className="flex h-[32px] w-full items-center gap-2 rounded-[8px] border border-[#e2e8f0] bg-white px-3 focus-within:outline-2 focus-within:outline-[#0b63e5] sm:w-[256px]">
+    <Icon name="search" className="shrink-0 text-[#0f172a]" />
+    <input type="search" aria-label={label} placeholder={placeholder || 'Search for anything'} value={value} onChange={(e) => onChange(e.target.value)} className="w-full min-w-0 bg-transparent text-[14px] !outline-none placeholder:text-[#64748b]" />
   </div>
 );
-export const FilterSelect: React.FC<{ value: string; onChange: (v: string) => void; label: string; options: Array<[string, string]> }> = ({ value, onChange, label, options }) => (
-  <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="h-[36px] max-w-full rounded-[8px] border border-[#e2e8f0] bg-white px-3 text-[13px]">
+export const FilterSelect: React.FC<{ value: string; onChange: (v: string) => void; label: string; options: Array<[string, string]>; className?: string }> = ({ value, onChange, label, options, className = '' }) => (
+  <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={`h-[32px] max-w-[190px] rounded-[8px] border border-[#e2e8f0] bg-white pl-2 text-[12px] font-medium ${className}`}>
     {options.map(([v, l]) => (
       <option key={v} value={v}>
         {l}
@@ -271,30 +299,104 @@ export const FilterSelect: React.FC<{ value: string; onChange: (v: string) => vo
     ))}
   </select>
 );
-export const Tile: React.FC<{ label: string; value: string; note?: string; color?: string }> = ({ label, value, note, color = 'text-[#0f172a]' }) => (
-  <div className={`${card} p-5`}>
-    <div className="flex items-center justify-between gap-2 text-[12px] text-[#475569]">
-      <span>{label}</span>
-      {note && <span className="text-right text-[#64748b]">{note}</span>}
+/** ‹ Dec 2026 ▣ › : arrows step a month, the middle opens the full period list. */
+export const MonthPager: React.FC<{ value: string; onChange: (v: string) => void }> = ({ value, onChange }) => {
+  const p = usePeriods();
+  const isMonth = /^\d{4}-\d{2}$/.test(value);
+  const step = (n: number) => onChange(isMonth ? shiftMonth(value, n) : currentMonthISO());
+  const months = isMonth && !p.months.includes(value) ? [value, ...p.months] : p.months;
+  return (
+    <div className="inline-flex h-[32px] shrink-0 items-center rounded-[8px] border border-[#e2e8f0] bg-white px-1.5">
+      <button type="button" aria-label="Previous month" onClick={() => step(-1)} className="rounded p-1 text-[#475569] hover:bg-[#f1f5f9]">
+        <ChevronLeft className="h-3.5 w-3.5" />
+      </button>
+      <span className="relative flex items-center gap-2 rounded px-1 text-[12px] font-medium focus-within:outline-2 focus-within:outline-[#0b63e5]">
+        {p.label(value)}
+        <Icon name="calendar" />
+        <select aria-label="Period" value={value} onChange={(e) => onChange(e.target.value)} className="absolute inset-0 w-full cursor-pointer !bg-none opacity-0">
+          <option value="all">All time</option>
+          {p.years.map((y) => (
+            <option key={y} value={`fy:${y}`}>
+              {p.fyLabel(y)}
+            </option>
+          ))}
+          {months.map((m) => (
+            <option key={m} value={m}>
+              {formatMonthLabel(m)}
+            </option>
+          ))}
+        </select>
+      </span>
+      <button type="button" aria-label="Next month" onClick={() => step(1)} className="rounded p-1 text-[#475569] hover:bg-[#f1f5f9]">
+        <ChevronRight className="h-3.5 w-3.5" />
+      </button>
     </div>
-    <p className={`mt-1.5 text-[22px] font-bold tracking-tight tabular-nums ${color}`}>{value}</p>
+  );
+};
+export const Tile: React.FC<{ label: string; value: string; note?: string; color?: string }> = ({ label, value, note, color = 'text-[#0f172a]' }) => (
+  <div className={`${card} min-w-0 px-4 py-4`}>
+    <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[#475569]">
+      <span className="truncate">{label}</span>
+      {note && <span className="shrink-0 text-[11px] font-normal text-[#64748b]">{note}</span>}
+    </div>
+    <p className={`mt-1 whitespace-nowrap text-[20px] font-semibold leading-[28px] tabular-nums ${color}`}>{value}</p>
   </div>
 );
-export const BackButton: React.FC<{ onClick: () => void; label: string }> = ({ onClick, label }) => (
-  <button type="button" onClick={onClick} className={plainBtn}>
-    <ArrowLeft className="h-4 w-4" /> {label}
+export const Back: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button type="button" onClick={onClick} className="inline-flex items-center gap-2 rounded text-[16px] text-[#475569] hover:text-[#0f172a]">
+    <Icon name="back" /> Back
   </button>
 );
+/** Boxed arrow + title, on detail and create pages. */
+export const PageHead: React.FC<{ title: string; onBack: () => void; sub?: React.ReactNode; chips?: React.ReactNode; children?: React.ReactNode }> = ({ title, onBack, sub, chips, children }) => (
+  <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-w-0 items-center gap-3">
+      <button type="button" onClick={onBack} aria-label="Back" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#e2e8f0] hover:bg-[#f8fafc]">
+        <Icon name="back" />
+      </button>
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[20px] font-semibold leading-[28px]">{title}</h2>
+          {chips}
+        </div>
+        {sub && <p className="text-[12px] text-[#475569]">{sub}</p>}
+      </div>
+    </div>
+    <div className="flex flex-wrap items-center gap-2">{children}</div>
+  </div>
+);
+/** Titled white section of a form or detail page. */
+export const Section: React.FC<{ title?: string; right?: React.ReactNode; children: React.ReactNode; className?: string }> = ({ title, right, children, className = '' }) => (
+  <section className={`${card} p-4 sm:p-6 ${className}`}>
+    {(title || right) && (
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h3 className="text-[14px] font-semibold">{title}</h3>
+        {right}
+      </div>
+    )}
+    {children}
+  </section>
+);
+export const Facts: React.FC<{ items: Array<[string, React.ReactNode]>; cols?: string }> = ({ items, cols = 'sm:grid-cols-2 lg:grid-cols-4' }) => (
+  <dl className={`grid gap-x-6 gap-y-4 ${cols}`}>
+    {items.map(([k, v]) => (
+      <div key={k} className="min-w-0">
+        <dt className="text-[12px] text-[#64748b]">{k}</dt>
+        <dd className="mt-1 break-words text-[13px] font-medium">{v || '—'}</dd>
+      </div>
+    ))}
+  </dl>
+);
 /** heads: a trailing ">" right-aligns the column. */
-export const Table: React.FC<{ heads: string[]; children: React.ReactNode; className?: string; empty?: React.ReactNode }> = ({ heads, children, className = '', empty }) => (
+export const Table: React.FC<{ heads: React.ReactNode[]; children: React.ReactNode; className?: string; empty?: React.ReactNode }> = ({ heads, children, className = '', empty }) => (
   <div className={`table-wrapper ${className}`}>
     {empty || (
-      <table className="w-full border-collapse text-left text-[13px] tabular-nums">
-        <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase tracking-wide text-[#64748b]">
+      <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+        <thead className="bg-[#f1f5f9] text-[12px] text-[#475569]">
           <tr>
             {heads.map((h, i) => (
-              <th key={i} scope="col" className={`whitespace-nowrap px-5 py-3 ${h.endsWith('>') ? 'text-right' : ''}`}>
-                {h.replace(/>$/, '')}
+              <th key={i} scope="col" className={`h-[40px] whitespace-nowrap px-4 font-medium ${typeof h === 'string' && h.endsWith('>') ? 'text-right' : ''}`}>
+                {typeof h === 'string' ? h.replace(/>$/, '') : h}
               </th>
             ))}
           </tr>
@@ -304,22 +406,145 @@ export const Table: React.FC<{ heads: string[]; children: React.ReactNode; class
     )}
   </div>
 );
-export const Choice: React.FC<{ options: string[]; value: string; onChange: (v: string) => void; label: string }> = ({ options, value, onChange, label }) => (
-  <div role="group" aria-label={label} className="grid auto-cols-fr grid-flow-col gap-2">
+/** Two-line cell: name on top, detail below. */
+export const Two: React.FC<{ a: React.ReactNode; b?: React.ReactNode; mono?: boolean }> = ({ a, b, mono }) => (
+  <>
+    <p className="font-medium">{a}</p>
+    {b && <p className={`mt-1 text-[#475569] ${mono ? 'font-mono' : ''}`}>{b}</p>}
+  </>
+);
+export function usePaged<T>(rows: T[], size: number, resetKey: string) {
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [resetKey]);
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const at = Math.min(page, pages);
+  return { shown: rows.slice((at - 1) * size, at * size), at, pages, setPage, size, total: rows.length };
+}
+export const Pager: React.FC<{ p: { at: number; pages: number; setPage: (n: number) => void; size: number; total: number }; noun: string }> = ({ p, noun }) => {
+  if (!p.total) return null;
+  const from = Math.max(1, Math.min(p.at - 1, p.pages - 2));
+  const nums = Array.from({ length: Math.min(3, p.pages) }, (_, i) => from + i);
+  return (
+    <nav aria-label="Pages" className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] px-4 py-2 text-[12px]">
+      <span className="text-[#475569]">
+        Showing {(p.at - 1) * p.size + 1}–{Math.min(p.at * p.size, p.total)} of {p.total} {noun}
+      </span>
+      <span className="flex items-center font-medium">
+        <button type="button" disabled={p.at === 1} onClick={() => p.setPage(p.at - 1)} className="flex h-8 items-center gap-2 px-3 text-[#004cb6] disabled:text-[#475569]">
+          <ChevronLeft className="h-3.5 w-3.5" /> Previous
+        </button>
+        {nums.map((n) => (
+          <button key={n} type="button" aria-current={n === p.at ? 'page' : undefined} onClick={() => p.setPage(n)} className={`h-8 w-8 rounded-[8px] ${n === p.at ? 'bg-[#004cb6] text-white' : 'hover:bg-[#f1f5f9]'}`}>
+            {n}
+          </button>
+        ))}
+        <button type="button" disabled={p.at === p.pages} onClick={() => p.setPage(p.at + 1)} className="flex h-8 items-center gap-2 px-3 text-[#004cb6] disabled:text-[#94a3b8]">
+          Next <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      </span>
+    </nav>
+  );
+};
+/** ⋮ menu. Opens in the top layer so a scrolling table never clips it. */
+export const RowMenu: React.FC<{ label: string; items: Array<{ label: string; onClick: () => void; danger?: boolean } | false | undefined> }> = ({ label, items }) => {
+  const id = useId();
+  const pop = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const place = () => {
+    const el = pop.current;
+    const r = btn.current?.getBoundingClientRect();
+    if (!el || !r) return;
+    el.style.left = `${Math.max(8, r.right - 176)}px`;
+    el.style.top = `${Math.min(r.bottom + 4, window.innerHeight - items.length * 36 - 16)}px`;
+  };
+  return (
+    <>
+      <button ref={btn} type="button" aria-label={label} popoverTarget={id} onClick={(e) => (e.stopPropagation(), place())} className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] hover:bg-[#f1f5f9]">
+        <MoreVertical className="h-4 w-4" />
+      </button>
+      <div ref={pop} id={id} popover="auto" onClick={(e) => e.stopPropagation()} className="fixed inset-auto m-0 w-[176px] rounded-[8px] border border-[#e2e8f0] bg-white p-1 text-left shadow-lg">
+        {items.map(
+          (x) =>
+            x && (
+              <button
+                key={x.label}
+                type="button"
+                onClick={() => {
+                  pop.current?.hidePopover();
+                  x.onClick();
+                }}
+                className={`block w-full rounded-[6px] px-3 py-2 text-left text-[13px] hover:bg-[#f1f5f9] ${x.danger ? 'text-[#b91c1c]' : ''}`}
+              >
+                {x.label}
+              </button>
+            )
+        )}
+      </div>
+    </>
+  );
+};
+export const Toggle: React.FC<{ on: boolean; onChange: () => void; label: string; disabled?: boolean }> = ({ on, onChange, label, disabled }) => (
+  <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onChange} className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${on ? 'bg-[#0b63e5]' : 'bg-[#cbd5e1]'}`}>
+    <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${on ? 'translate-x-4' : ''}`} />
+  </button>
+);
+/** Grey track, white active tab. */
+export const Segmented: React.FC<{ options: Array<{ id: string; label: string; icon?: React.ReactNode }>; value: string; onChange: (v: string) => void; label: string }> = ({ options, value, onChange, label }) => (
+  <div role="group" aria-label={label} className="flex gap-1 overflow-x-auto rounded-[8px] border border-[#e2e8f0] bg-[#f1f5f9] p-1">
     {options.map((o) => (
-      <button key={o} type="button" aria-pressed={value === o} onClick={() => onChange(o)} className={`rounded-[8px] border px-2 py-2 text-[13px] font-medium ${value === o ? 'border-[#004cb6] bg-[#eff6ff] text-[#004cb6]' : 'border-[#e2e8f0] bg-white text-[#475569]'}`}>
-        {o}
+      <button key={o.id} type="button" aria-pressed={value === o.id} onClick={() => onChange(o.id)} className={`flex h-[36px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-[6px] border px-3 text-[14px] font-medium ${value === o.id ? 'border-[#e2e8f0] bg-white text-[#0f172a]' : 'border-transparent text-[#475569] hover:text-[#0f172a]'}`}>
+        {o.icon}
+        {o.label}
       </button>
     ))}
   </div>
 );
-export const FormFoot: React.FC<{ onCancel: () => void; save: string; busy?: boolean }> = ({ onCancel, save }) => (
-  <div className="flex justify-end gap-2 border-t border-[#e2e8f0] pt-4">
-    <button type="button" onClick={onCancel} className={plainBtn}>
+export const UnderTabs: React.FC<{ options: Array<{ id: string; label: React.ReactNode }>; value: string; onChange: (v: string) => void; label: string; small?: boolean }> = ({ options, value, onChange, label, small }) => (
+  <div role="group" aria-label={label} className="flex gap-4 overflow-x-auto">
+    {options.map((o) => (
+      <button key={o.id} type="button" aria-pressed={value === o.id} onClick={() => onChange(o.id)} className={`flex items-center gap-1 whitespace-nowrap border-b-2 pb-1.5 font-medium ${small ? 'text-[13px]' : 'text-[14px]'} ${value === o.id ? 'border-[#004cb6] text-[#004cb6]' : 'border-transparent text-[#475569] hover:text-[#0f172a]'}`}>
+        {o.label}
+      </button>
+    ))}
+  </div>
+);
+export const Bar: React.FC<{ pct: number; color?: string; track?: string }> = ({ pct, color = '#0b63e5', track = '#f1f5f9' }) => (
+  <div className="h-[8px] overflow-hidden rounded-full" style={{ background: track }}>
+    <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, pct))}%`, background: color }} />
+  </div>
+);
+/** Cancel + Save, bottom right, as on every form in the design. */
+export const FormFoot: React.FC<{ onCancel: () => void; save?: string }> = ({ onCancel, save = 'Save' }) => (
+  <div className="flex justify-end gap-2.5 pt-2">
+    <button type="button" onClick={onCancel} className="h-[35px] flex-1 rounded-[8px] border border-[#e2e8f0] bg-white px-4 text-[14px] font-medium hover:bg-[#f8fafc] sm:max-w-[222px]">
       Cancel
     </button>
-    <button type="submit" className={primaryBtn}>
+    <button type="submit" className="h-[33px] flex-1 self-center whitespace-nowrap rounded-[8px] bg-[#0b63e5] px-4 text-[14px] font-medium text-white hover:bg-[#004cb6] sm:max-w-[220px] sm:min-w-[175px]">
       {save}
     </button>
   </div>
 );
+/** Key figures in one bordered box, side by side. */
+export const Strip: React.FC<{ items: Array<{ label: string; value: string; note?: string; color?: string }> }> = ({ items }) => (
+  <div className={`${card} flex flex-wrap`}>
+    {items.map((x) => (
+      <div key={x.label + (x.note || '')} className="min-w-[180px] flex-1 px-4 py-5">
+        <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[#475569]">
+          <span>{x.label}</span>
+          {x.note && <span className="shrink-0 text-[#64748b]">{x.note}</span>}
+        </div>
+        <p className={`mt-1 whitespace-nowrap text-[20px] font-semibold leading-[28px] tabular-nums ${x.color || ''}`}>{x.value}</p>
+      </div>
+    ))}
+  </div>
+);
+/** Search on the left, filters and buttons on the right. */
+export const Toolbar: React.FC<{ search: string; onSearch: (v: string) => void; label: string; children: React.ReactNode }> = ({ search, onSearch, label, children }) => (
+  <div className="flex flex-wrap items-center justify-between gap-3">
+    <SearchBox label={label} value={search} onChange={onSearch} />
+    <div className="flex flex-wrap items-center gap-2">{children}</div>
+  </div>
+);
+/** Small outlined button inside a table row. */
+export const rowBtn = 'inline-flex h-[26px] items-center whitespace-nowrap rounded-[6px] border border-[#004cb633] bg-[#e0e7ff66] px-2.5 text-[12px] font-medium text-[#004cb6] hover:bg-[#e0e7ff]';
+export const rowCls = 'cursor-pointer hover:bg-[#f8fafc] [&>td]:px-4 [&>td]:py-3';

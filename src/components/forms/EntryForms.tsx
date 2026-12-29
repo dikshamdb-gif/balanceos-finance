@@ -1,30 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
 import { gstInside, round2 } from '../../lib/ledger';
 import { formatINR, formatMoney, todayISO } from '../../utils/format';
-import { AccountOptions, AttachmentField, Field, FormFoot, inputCls, type Attachment } from '../ui/Kit';
-import { BalancePreview, useStartAccount, useStartCompany } from './Forms';
+import { Icon } from '../ui/Icon';
+import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, Section, linkBtn, type Attachment } from '../ui/Kit';
+import { BalancePreview, CompanyOptions, useStartAccount, useStartCompany, useAccountFor, type FormProps } from './Forms';
 
-interface FormProps {
-  onDone: () => void;
-  onCancel: () => void;
-}
 const num = (s: string) => Number(s) || 0;
-const GST = [0, 5, 12, 18, 28];
 
-export const FolderOptions: React.FC = () => {
-  const { state } = useFinance();
-  return (
-    <>
-      <option value="">No folder</option>
-      {state.folders.map((f) => (
-        <option key={f.id} value={f.id}>
-          {f.name}
-        </option>
-      ))}
-    </>
-  );
-};
+/** Every name used before, so typing a letter or two is enough. */
 export const PartyList: React.FC<{ id: string }> = ({ id }) => {
   const { state } = useFinance();
   return (
@@ -35,255 +19,359 @@ export const PartyList: React.FC<{ id: string }> = ({ id }) => {
     </datalist>
   );
 };
-/** The folder last used with this party, or the one with the same name. */
-export const useFolderFor = () => {
-  const { state } = useFinance();
-  return (party: string) => {
-    const p = party.trim().toLowerCase();
-    if (!p) return '';
-    return state.folders.find((f) => f.name.toLowerCase() === p)?.id || state.transactions.find((t) => t.folderId && t.party.toLowerCase() === p)?.folderId || '';
+
+/** Keeps a half-typed form through a reload or a visit to another page. */
+function useDraft<T>(key: string, start: () => T): [T, React.Dispatch<React.SetStateAction<T>>, () => void] {
+  const name = `balanceos_draft_${key}`;
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(name);
+      if (raw) return JSON.parse(raw) as T;
+    } catch {
+      // no storage in this view
+    }
+    return start();
+  });
+  const live = useRef(true);
+  useEffect(() => {
+    if (!live.current) return;
+    try {
+      localStorage.setItem(name, JSON.stringify(value));
+    } catch {
+      // kept on screen only
+    }
+  }, [name, value]);
+  const clear = () => {
+    live.current = false;
+    try {
+      localStorage.removeItem(name);
+    } catch {
+      // nothing was stored
+    }
   };
-};
+  return [value, setValue, clear];
+}
 
 interface Row {
   key: number;
   date: string;
   party: string;
-  folderId: string;
   amount: string;
   gst: string;
-  tds: string;
-  utr: string;
   remarks: string;
   file: Attachment | null;
 }
-const newRow = (date = todayISO()): Row => ({ key: Math.random(), date, party: '', folderId: '', amount: '', gst: '18', tds: '', utr: '', remarks: '', file: null });
+const newRow = (date = todayISO()): Row => ({ key: Math.random(), date, party: '', amount: '', gst: '', remarks: '', file: null });
+const blank = (r: Row) => !r.party.trim() && !r.amount && !r.remarks.trim() && !r.file;
+const slashDate = (d: string) => d.split('-').reverse().join('/');
 
-export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel }) => {
-  const { state, addExpenses } = useFinance();
-  const folderFor = useFolderFor();
+export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
+  const { addExpenses, pushToast } = useFinance();
   const startCompany = useStartCompany();
   const startAccount = useStartAccount();
-  const [company, setCompany] = useState(startCompany);
-  const [account, setAccount] = useState(startAccount);
-  const [rows, setRows] = useState<Row[]>(() => [newRow()]);
-  const edit = (key: number, p: Partial<Row>) => setRows((old) => old.map((r) => (r.key === key ? { ...r, ...p } : r)));
-  const bill = rows.reduce((n, r) => n + num(r.amount), 0);
-  const tds = rows.reduce((n, r) => n + num(r.tds), 0);
-  const gst = rows.reduce((n, r) => n + gstInside(num(r.amount), num(r.gst)), 0);
-  const cell = `${inputCls} !px-2 !py-1.5`;
+  const accountFor = useAccountFor();
+  const [d, setD, clearDraft] = useDraft('expense', () => {
+    const r = newRow();
+    return { company: startCompany, account: startAccount, rows: [r], active: r.key };
+  });
+  const { rows, active } = d;
+  const form = useRef<HTMLFormElement>(null);
+  const edit = (key: number, p: Partial<Row>) => setD((o) => ({ ...o, rows: o.rows.map((r) => (r.key === key ? { ...r, ...p } : r)) }));
+  const problem = (r: Row, i: number) => (!r.party.trim() ? `Row ${i + 1}: enter the vendor or party` : !(num(r.amount) > 0) ? `Row ${i + 1}: enter the paid amount` : !r.date ? `Row ${i + 1}: enter the date` : '');
+  /** The row being typed must be complete before another one opens. */
+  const settled = () => {
+    const i = rows.findIndex((r) => r.key === active);
+    const why = i >= 0 && !blank(rows[i]) ? problem(rows[i], i) : '';
+    if (why) pushToast(why, 'error');
+    return !why;
+  };
+  const focusRow = (key: number) => setTimeout(() => form.current?.querySelector<HTMLInputElement>(`[data-party="${key}"]`)?.focus());
+  const addItem = () => {
+    const open = rows.find((r) => r.key === active);
+    if (open && blank(open)) return focusRow(open.key);
+    if (!settled()) return;
+    const r = newRow(rows[rows.length - 1]?.date);
+    setD((o) => ({ ...o, rows: [...o.rows, r], active: r.key }));
+    focusRow(r.key);
+  };
+  const remove = (key: number) =>
+    setD((o) => {
+      const left = o.rows.filter((r) => r.key !== key);
+      if (left.length) return { ...o, rows: left };
+      const r = newRow();
+      return { ...o, rows: [r], active: r.key };
+    });
+  const total = rows.reduce((n, r) => n + num(r.amount), 0);
+  const cell = 'h-[30px] w-full rounded-[6px] border border-transparent bg-transparent px-1 text-[12px] font-medium placeholder:text-[#64748b] hover:border-[#e2e8f0] focus:border-[#0b63e5] focus:bg-white focus:!outline-none';
   return (
     <form
-      className="space-y-5"
+      ref={form}
+      className="flex flex-1 flex-col gap-6"
+      noValidate
+      onKeyDown={(e) => {
+        // Enter moves on to the next line instead of saving half the list.
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.closest('tbody')) {
+          e.preventDefault();
+          addItem();
+        }
+      }}
       onSubmit={(e) => {
         e.preventDefault();
+        const used = rows.filter((r) => !blank(r));
+        const bad = used.map((r) => problem(r, rows.indexOf(r))).find(Boolean);
+        if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
         const ok = addExpenses(
-          company,
-          account,
-          rows.map((r) => ({ date: r.date, party: r.party, folderId: r.folderId || undefined, amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), tdsAmount: num(r.tds), utr: r.utr, remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id }))
+          d.company,
+          d.account,
+          used.map((r) => ({ date: r.date, party: r.party, amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id }))
         );
-        if (ok) onDone();
+        if (!ok) return;
+        clearDraft();
+        onDone();
       }}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Company">
-          <select value={company} onChange={(e) => setCompany(e.target.value)}>
-            {state.companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Paid from">
-          <select required value={account} onChange={(e) => setAccount(e.target.value)}>
-            <AccountOptions />
-          </select>
-        </Field>
-      </div>
-      <PartyList id="expense-parties" />
-      <div className="table-wrapper rounded-[8px] border border-[#e2e8f0]">
-        <table className="w-full min-w-[1180px] border-collapse text-left text-[13px]">
-          <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase text-[#64748b]">
-            <tr>
-              {['Date', 'Vendor / party', 'Folder', 'Bill amount (₹)', 'GST inside', 'TDS cut (₹)', 'Reference', 'Note', 'Bill', ''].map((h, i) => (
-                <th key={i} scope="col" className="whitespace-nowrap px-2 py-2.5">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#e2e8f0]">
-            {rows.map((r, i) => (
-              <tr key={r.key} className="[&>td]:px-2 [&>td]:py-2">
-                <td className="w-[138px]">
-                  <input type="date" required aria-label={`Row ${i + 1} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
-                </td>
-                <td className="min-w-[160px]">
-                  <input required list="expense-parties" aria-label={`Row ${i + 1} vendor`} value={r.party} onChange={(e) => edit(r.key, { party: e.target.value, folderId: folderFor(e.target.value) || r.folderId })} className={cell} />
-                </td>
-                <td className="min-w-[150px]">
-                  <select aria-label={`Row ${i + 1} folder`} value={r.folderId} onChange={(e) => edit(r.key, { folderId: e.target.value })} className={cell}>
-                    <FolderOptions />
-                  </select>
-                </td>
-                <td className="w-[120px]">
-                  <input type="number" min="0.01" step="0.01" required aria-label={`Row ${i + 1} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={cell} />
-                </td>
-                <td className="w-[125px]">
-                  <select aria-label={`Row ${i + 1} GST rate`} value={r.gst} onChange={(e) => edit(r.key, { gst: e.target.value })} className={cell}>
-                    {GST.map((g) => (
-                      <option key={g} value={g}>
-                        {g ? `${g}%` : 'No GST'}
-                      </option>
-                    ))}
-                  </select>
-                  {num(r.gst) > 0 && num(r.amount) > 0 && <span className="text-[11px] text-[#64748b]">{formatINR(gstInside(num(r.amount), num(r.gst)))}</span>}
-                </td>
-                <td className="w-[100px]">
-                  <input type="number" min="0" step="0.01" aria-label={`Row ${i + 1} TDS`} value={r.tds} onChange={(e) => edit(r.key, { tds: e.target.value })} className={cell} />
-                </td>
-                <td className="min-w-[110px]">
-                  <input aria-label={`Row ${i + 1} reference`} value={r.utr} onChange={(e) => edit(r.key, { utr: e.target.value })} className={cell} />
-                </td>
-                <td className="min-w-[130px]">
-                  <input aria-label={`Row ${i + 1} note`} value={r.remarks} onChange={(e) => edit(r.key, { remarks: e.target.value })} className={cell} />
-                </td>
-                <td>
-                  <AttachmentField compact value={r.file} onChange={(file) => edit(r.key, { file })} />
-                </td>
-                <td>
-                  {rows.length > 1 && (
-                    <button type="button" onClick={() => setRows(rows.filter((x) => x.key !== r.key))} className="text-[12px] font-medium text-[#dc2626] hover:underline">
-                      Remove
-                    </button>
-                  )}
-                </td>
+      <Section>
+        {tabs}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Company">
+            <select value={d.company} onChange={(e) => setD((o) => ({ ...o, company: e.target.value, account: accountFor(e.target.value) || o.account }))}>
+              <CompanyOptions />
+            </select>
+          </Field>
+          <Field label="Paid From Account">
+            <select required value={d.account} onChange={(e) => setD((o) => ({ ...o, account: e.target.value }))}>
+              <AccountOptions />
+            </select>
+          </Field>
+        </div>
+      </Section>
+      <div>
+        <div className="mb-2 flex items-center justify-between">
+          <h3 className="text-[14px] font-medium">Entries</h3>
+          <button type="button" onClick={addItem} className={linkBtn}>
+            + Add Item
+          </button>
+        </div>
+        <PartyList id="expense-parties" />
+        <div className="table-wrapper rounded-[8px] border border-[#e2e8f0]">
+          <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-[12px] font-medium tabular-nums">
+            <thead className="bg-[#f1f5f9] text-[11px] text-[#475569]">
+              <tr>
+                {(
+                  [
+                    ['Transaction Date', 'w-[140px]'],
+                    ['Vendor / Party (Expense)', ''],
+                    ['Paid Amount', 'w-[130px] text-right'],
+                    ['Inclusive GST', 'w-[110px] text-right'],
+                    ['GST Amount', 'w-[110px] text-right'],
+                    ['Narration / Notes', 'w-[200px] text-right'],
+                    ['Attachments', 'w-[100px] text-right'],
+                    ['Action', 'w-[88px] text-right'],
+                  ] as const
+                ).map(([h, c]) => (
+                  <th key={h} scope="col" className={`h-[39px] whitespace-nowrap px-2 font-semibold ${c}`}>
+                    {h}
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[#e2e8f0]">
+              {rows.map((r, i) => {
+                const n = i + 1;
+                const gst = num(r.gst) > 0 && num(r.amount) > 0 ? formatINR(gstInside(num(r.amount), num(r.gst))) : '';
+                const open = r.key === active;
+                return (
+                  <tr key={r.key} className="h-[39px] [&>td]:px-2">
+                    {open ? (
+                      <>
+                        <td>
+                          <input type="date" aria-label={`Row ${n} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
+                        </td>
+                        <td>
+                          <input data-party={r.key} list="expense-parties" autoComplete="off" placeholder="Enter..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(e) => edit(r.key, { party: e.target.value })} className={cell} />
+                        </td>
+                        <td>
+                          <input type="number" min="0" step="0.01" placeholder="Enter..." aria-label={`Row ${n} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={`${cell} no-spin text-right`} />
+                        </td>
+                        <td>
+                          <input type="number" min="0" max="100" step="0.01" placeholder="Enter..." aria-label={`Row ${n} GST percent`} value={r.gst} onChange={(e) => edit(r.key, { gst: e.target.value })} className={`${cell} no-spin text-right`} />
+                        </td>
+                        <td className="text-right">{gst || <span className="text-[#64748b]">Auto-Cal</span>}</td>
+                        <td>
+                          <input placeholder="Remarks here..." aria-label={`Row ${n} note`} value={r.remarks} onChange={(e) => edit(r.key, { remarks: e.target.value })} className={`${cell} text-right`} />
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td>{slashDate(r.date)}</td>
+                        <td className="truncate">{r.party}</td>
+                        <td className="text-right">{formatINR(num(r.amount))}</td>
+                        <td className="text-right">{num(r.gst) ? `${num(r.gst)}%` : '—'}</td>
+                        <td className="text-right">{gst || '—'}</td>
+                        <td className="truncate text-right">{r.remarks || '—'}</td>
+                      </>
+                    )}
+                    <td className="text-right">
+                      <AttachmentClip value={r.file} onChange={(file) => edit(r.key, { file })} />
+                    </td>
+                    <td className="whitespace-nowrap text-right text-[#94a3b8]">
+                      {!open && (
+                        <button
+                          type="button"
+                          aria-label={`Edit row ${n}`}
+                          className="p-1 hover:text-[#0b63e5]"
+                          onClick={() => {
+                            if (!settled()) return;
+                            // An untouched line does not need to stay behind.
+                            setD((o) => ({ ...o, rows: o.rows.filter((x) => x.key === r.key || !blank(x)), active: r.key }));
+                            focusRow(r.key);
+                          }}
+                        >
+                          <Icon name="edit" />
+                        </button>
+                      )}
+                      <button type="button" aria-label={`Delete row ${n}`} className="p-1 hover:text-[#b91c1c]" onClick={() => remove(r.key)}>
+                        <Icon name="delete" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
-        <button type="button" onClick={() => setRows([...rows, newRow(rows[rows.length - 1].date)])} className="font-medium text-[#004cb6] hover:underline">
-          + Add row
-        </button>
-        <p className="text-[#475569]">
-          Bills {formatINR(bill)} • GST credit <strong className="text-[#16a34a]">{formatINR(gst)}</strong>
-          {tds > 0 && ` • TDS ${formatINR(tds)}`} • You pay <strong className="text-[#0f172a]">{formatINR(bill - tds)}</strong>
-        </p>
+      <BalancePreview moves={[{ accountId: d.account, change: -total }]} />
+      <div className="mt-auto">
+        <FormFoot
+          onCancel={() => {
+            clearDraft();
+            onCancel();
+          }}
+        />
       </div>
-      <BalancePreview moves={[{ accountId: account, change: -(bill - tds) }]} />
-      <FormFoot onCancel={onCancel} save={`Save ${formatINR(bill - tds)}`} />
     </form>
   );
 };
 
-export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel }) => {
+export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const { state, addIncome } = useFinance();
-  const folderFor = useFolderFor();
   const company = useStartCompany();
   const account = useStartAccount();
-  const [f, setF] = useState({ company, account, date: todayISO(), client: '', folder: '', invoice: '', currency: 'INR' as 'INR' | 'USD', amount: '', rate: String(state.organization.usdInrRate), tds: '', gst: '18', utr: '', remarks: '' });
-  const [file, setFile] = useState<Attachment | null>(null);
+  const accountFor = useAccountFor();
+  const [f, setF, clearDraft] = useDraft('income', () => ({ company, account, date: todayISO(), client: '', invoice: '', currency: 'INR' as 'INR' | 'USD', amount: '', rate: String(state.organization.usdInrRate), tds: '', gst: '18', utr: '', remarks: '', file: null as Attachment | null }));
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const usd = f.currency === 'USD';
-  const inv = state.invoices.find((i) => i.id === f.invoice);
+  const inv = state.invoices.find((i) => i.id === f.invoice && i.status !== 'Paid');
   const cash = round2(num(f.amount) * (usd ? num(f.rate) : 1));
   const open = state.invoices.filter((i) => i.status !== 'Paid' && (state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId));
   return (
     <form
-      className="space-y-4"
+      className="flex flex-1 flex-col gap-6"
       onSubmit={(e) => {
         e.preventDefault();
-        const ok = addIncome({ companyId: f.company, accountId: f.account, date: f.date, client: f.client, folderId: f.folder || undefined, invoiceId: f.invoice || undefined, currency: f.currency, receivedAmount: num(f.amount), exchangeRate: num(f.rate), tdsWithheld: num(f.tds), gstRate: num(f.gst), utr: f.utr, remarks: f.remarks, attachmentName: file?.name, attachmentId: file?.id });
-        if (ok) onDone();
+        const ok = addIncome({ companyId: f.company, accountId: f.account, date: f.date, client: f.client, invoiceId: inv?.id, currency: f.currency, receivedAmount: num(f.amount), exchangeRate: num(f.rate), tdsWithheld: num(f.tds), gstRate: num(f.gst), utr: f.utr, remarks: f.remarks, attachmentName: f.file?.name, attachmentId: f.file?.id });
+        if (!ok) return;
+        clearDraft();
+        onDone();
       }}
     >
       <PartyList id="income-parties" />
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Field label="Against an open invoice (optional)" className="sm:col-span-2">
-          <select
-            value={f.invoice}
-            onChange={(e) => {
-              const i = state.invoices.find((x) => x.id === e.target.value);
-              if (!i) return set({ invoice: '' });
-              const tds = i.currency === 'INR' && !i.paidAmount ? i.tdsAmount : 0;
-              set({ invoice: i.id, client: i.client, currency: i.currency, company: i.companyId, folder: folderFor(i.client), tds: tds ? String(tds) : '', amount: String(round2(i.totalAmount - i.paidAmount - tds)) });
-            }}
-          >
-            <option value="">No, direct income</option>
-            {open.map((i) => (
-              <option key={i.id} value={i.id}>
-                {i.invoiceNo} — {i.client} ({formatMoney(i.totalAmount - i.paidAmount, i.currency)} due)
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Company">
-          <select disabled={Boolean(inv)} value={f.company} onChange={(e) => set({ company: e.target.value })}>
-            {state.companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Received from">
-          <input required list="income-parties" value={f.client} onChange={(e) => set({ client: e.target.value, folder: folderFor(e.target.value) || f.folder })} />
-        </Field>
-        <Field label="Into account">
-          <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
-          </select>
-        </Field>
-        <Field label="Date">
-          <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
-        </Field>
-        <Field label="Currency">
-          <select disabled={Boolean(inv)} value={f.currency} onChange={(e) => set({ currency: e.target.value as 'INR' | 'USD' })}>
-            <option value="INR">₹ Indian rupee</option>
-            <option value="USD">$ US dollar</option>
-          </select>
-        </Field>
-        <Field label={`Received in bank (${usd ? '$' : '₹'})`}>
-          <input type="number" min="0.01" step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
-        </Field>
-        {usd ? (
-          <Field label="Rate (₹ for $1)" hint={`${formatINR(cash)} comes into the bank`}>
-            <input type="number" min="1" step="0.01" required value={f.rate} onChange={(e) => set({ rate: e.target.value })} />
+      <Section>
+        {tabs}
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field label="Company">
+            <select disabled={Boolean(inv)} value={f.company} onChange={(e) => set({ company: e.target.value, account: accountFor(e.target.value) || f.account })}>
+              <CompanyOptions />
+            </select>
           </Field>
-        ) : (
-          <Field label="TDS kept back by client (₹)">
-            <input type="number" min="0" step="0.01" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
+          <Field label="Deposit To Account">
+            <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
+              <AccountOptions only={(a) => a.type !== 'Corporate Card'} />
+            </select>
           </Field>
-        )}
-        {!usd && !inv && (
-          <Field label="GST inside this amount" hint={num(f.gst) ? `GST ${formatINR(gstInside(cash + num(f.tds), num(f.gst)))}` : undefined}>
-            <select value={f.gst} onChange={(e) => set({ gst: e.target.value })}>
-              {GST.map((g) => (
-                <option key={g} value={g}>
-                  {g ? `${g}%` : 'No GST'}
+          <Field label="Date">
+            <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
+          </Field>
+        </div>
+      </Section>
+      <Section
+        title="Client, Invoice & TDS Withheld"
+        right={
+          <select aria-label="Currency" disabled={Boolean(inv)} value={f.currency} onChange={(e) => set({ currency: e.target.value as 'INR' | 'USD' })} className="h-[30px] rounded-[8px] border border-[#e2e8f0] pl-2 text-[12px] font-medium">
+            <option value="INR">₹ INR</option>
+            <option value="USD">$ USD</option>
+          </select>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Client / Payer">
+            <input required list="income-parties" autoComplete="off" placeholder="Enter client name" value={f.client} onChange={(e) => set({ client: e.target.value })} />
+          </Field>
+          <Field label="Link to Open Invoice">
+            <select
+              value={inv?.id || ''}
+              onChange={(e) => {
+                const i = state.invoices.find((x) => x.id === e.target.value);
+                if (!i) return set({ invoice: '' });
+                const tds = i.currency === 'INR' && !i.paidAmount ? i.tdsAmount : 0;
+                set({ invoice: i.id, client: i.client, currency: i.currency, company: i.companyId, account: accountFor(i.companyId) || f.account, tds: tds ? String(tds) : '', amount: String(round2(i.totalAmount - i.paidAmount - tds)) });
+              }}
+            >
+              <option value="">Direct income (no invoice)</option>
+              {open.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.invoiceNo} — {i.client} ({formatMoney(i.totalAmount - i.paidAmount, i.currency)} due)
                 </option>
               ))}
             </select>
           </Field>
-        )}
-        <Field label="Folder">
-          <select value={f.folder} onChange={(e) => set({ folder: e.target.value })}>
-            <FolderOptions />
-          </select>
-        </Field>
-        <Field label="UTR / reference (optional)">
-          <input value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
-        </Field>
-        <Field label="Note (optional)">
-          <input value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
-        </Field>
+          {usd ? (
+            <>
+              <Field label="Net Received ($)">
+                <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+              </Field>
+              <Field label="Exchange Rate ($ → ₹)">
+                <input type="number" min="1" step="0.01" required value={f.rate} onChange={(e) => set({ rate: e.target.value })} />
+              </Field>
+              <Field label="Net Received in Bank (₹)">
+                <input readOnly value={cash ? formatINR(cash) : ''} placeholder="Auto-Cal" className="!bg-[#f8fafc]" />
+              </Field>
+            </>
+          ) : (
+            <Field label="Net Received in Bank (₹)">
+              <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+            </Field>
+          )}
+          <Field label="UTR / Reference No.">
+            <input placeholder="Enter UTR" value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
+          </Field>
+          {!usd && (
+            <Field label="TDS Withheld by Client (₹)">
+              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value })} />
+            </Field>
+          )}
+          {!usd && !inv && (
+            <Field label={`Inclusive GST (%)${num(f.gst) && cash ? ` — ${formatINR(gstInside(cash + num(f.tds), num(f.gst)))}` : ''}`}>
+              <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
+            </Field>
+          )}
+          <Field label="Remarks" className="sm:col-span-2">
+            <textarea rows={3} placeholder="Remarks here..." value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
+          </Field>
+          <div className="sm:col-span-2">
+            <AttachmentField value={f.file} onChange={(file) => set({ file })} />
+          </div>
+        </div>
+      </Section>
+      <div className="mt-auto">
+        <FormFoot
+          onCancel={() => {
+            clearDraft();
+            onCancel();
+          }}
+        />
       </div>
-      <AttachmentField value={file} onChange={setFile} label="Attach receipt" />
-      <BalancePreview moves={[{ accountId: f.account, change: cash }]} />
-      <FormFoot onCancel={onCancel} save={`Save ${formatINR(cash)}`} />
     </form>
   );
 };

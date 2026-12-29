@@ -80,14 +80,14 @@ export const Modal: React.FC<ModalProps> = ({
       aria-labelledby={titleId}
       {...({ closedby: 'any' } as Record<string, string>)}
       style={{ backgroundColor: '#ffffff' }}
-      className={`w-full ${maxWidthClass} rounded-[12px] border border-[#e2e8f0] bg-white text-[#0f172a] shadow-2xl`}
+      className={`w-full ${maxWidthClass} rounded-[12px] border border-[#e2e8f0] bg-white text-[#0f172a] shadow-xl`}
     >
-      <div className="flex items-start justify-between gap-4 border-b border-[#e2e8f0] bg-white px-6 py-4">
+      <div className="flex items-start justify-between gap-4 border-b border-[#e2e8f0] bg-white px-5 py-3.5">
         <div>
-          <h1 id={titleId} className="text-[18px] font-semibold tracking-[-0.2px] text-[#0f172a]">
+          <h1 id={titleId} className="text-[16px] font-semibold text-[#0f172a]">
             {title}
           </h1>
-          {subtitle && <p className="mt-0.5 text-[13px] text-[#475569]">{subtitle}</p>}
+          {subtitle && <p className="mt-0.5 text-[12px] text-[#475569]">{subtitle}</p>}
         </div>
         <button
           type="button"
@@ -98,7 +98,7 @@ export const Modal: React.FC<ModalProps> = ({
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="max-h-[calc(100vh-10rem)] overflow-y-auto bg-white px-6 py-5">{children}</div>
+      <div className="max-h-[calc(100vh-10rem)] overflow-y-auto bg-white px-5 py-5">{children}</div>
     </dialog>
   );
 };

@@ -21,10 +21,10 @@ export const CompanyFields: React.FC<{ value: CompanyDraft; onChange: (c: Compan
   const code = (s: string) => s.toUpperCase().replace(/\s/g, '');
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Company legal name">
+      <Field label="Primary Legal Company">
         <input required value={c.name} onChange={(e) => set({ name: e.target.value, legalName: e.target.value })} />
       </Field>
-      <Field label="Entity type">
+      <Field label="Entity Type">
         <select value={c.entityType} onChange={(e) => set({ entityType: e.target.value })}>
           <option>Private Limited (Pvt Ltd)</option>
           <option>Limited Liability Partnership (LLP)</option>
@@ -33,7 +33,7 @@ export const CompanyFields: React.FC<{ value: CompanyDraft; onChange: (c: Compan
           <option>One Person Company (OPC)</option>
         </select>
       </Field>
-      <Field label="GSTIN (optional)" hint="Fills the PAN for you">
+      <Field label="GSTIN (optional)" >
         <input
           maxLength={15}
           value={c.gstin}
@@ -46,10 +46,10 @@ export const CompanyFields: React.FC<{ value: CompanyDraft; onChange: (c: Compan
       <Field label="PAN (optional)">
         <input maxLength={10} value={c.pan} onChange={(e) => set({ pan: code(e.target.value) })} />
       </Field>
-      <Field label="State">
+      <Field label="Registered State">
         <input required value={c.state} onChange={(e) => set({ state: e.target.value })} />
       </Field>
-      <Field label="GST filing">
+      <Field label="GST Filing Frequency">
         <select value={c.filingFrequency} onChange={(e) => set({ filingFrequency: e.target.value as Company['filingFrequency'] })}>
           <option>Monthly</option>
           <option>Quarterly</option>
@@ -58,7 +58,7 @@ export const CompanyFields: React.FC<{ value: CompanyDraft; onChange: (c: Compan
       <Field label="TAN (optional)">
         <input maxLength={10} value={c.tan || ''} onChange={(e) => set({ tan: code(e.target.value) })} />
       </Field>
-      <Field label="Address on invoices (optional)">
+      <Field label="Registered Address (optional)">
         <input value={c.address || ''} onChange={(e) => set({ address: e.target.value })} />
       </Field>
     </div>
