@@ -1,236 +1,83 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Search } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { downloadCSV, formatDisplayDate, formatINR, formatMonthLabel, shiftMonth } from '../../utils/format';
+import { inPeriod } from '../../lib/ledger';
+import { taxEntries, type TaxKind } from '../../lib/reports';
+import { formatDisplayDate, formatINR } from '../../utils/format';
 import { Badge } from '../ui/Badge';
+import { EmptyState, FilterSelect, PeriodSelect, SearchBox, Table, Tile, card, plainBtn, useExport, usePeriods } from '../ui/Kit';
 
-export const TaxesPage: React.FC = () => {
-  const { state, setSelectedTxnId, setActivePage, pushToast } = useFinance();
+const TONE = { 'GST Output': 'blue', 'GST Input': 'green', 'TDS Receivable': 'purple', 'TDS Payable': 'amber' } as const;
 
+export const TaxesPage: React.FC<{ onOpenInvoice: (id: string) => void }> = ({ onOpenInvoice }) => {
+  const { state, can, setSelectedTxnId, setActivePage } = useFinance();
+  const exportCsv = useExport();
+  const periods = usePeriods();
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<'all' | 'GST Output' | 'GST Input' | 'TDS'>('all');
-  const [monthFilter, setMonthFilter] = useState('all');
+  const [kind, setKind] = useState('all');
+  const [period, setPeriod] = useState(`fy:${periods.thisFy}`);
 
-  const taxEntries = useMemo(() => {
-    const list: Array<{
-      id: string;
-      txnId: string;
-      txnCode: string;
-      date: string;
-      party: string;
-      description: string;
-      category: 'GST Output' | 'GST Input' | 'TDS';
-      taxableAmount: number;
-      taxAmount: number;
-      rateLabel: string;
-    }> = [];
-
-    state.transactions
-      .filter((t) => state.selectedCompanyId === 'all' || t.companyId === state.selectedCompanyId)
-      .forEach((t) => {
-        if (t.gstAmount && t.gstAmount > 0) {
-          list.push({
-            id: `${t.id}-gst`,
-            txnId: t.id,
-            txnCode: t.txnCode,
-            date: t.date,
-            party: t.party || 'Uncategorized',
-            description: t.remarks,
-            category: t.type === 'Income' ? 'GST Output' : 'GST Input',
-            taxableAmount: t.amount - t.gstAmount,
-            taxAmount: t.gstAmount,
-            rateLabel: `${t.gstRate || 18}% GST`,
-          });
-        }
-        if (t.tdsAmount && t.tdsAmount > 0) {
-          list.push({
-            id: `${t.id}-tds`,
-            txnId: t.id,
-            txnCode: t.txnCode,
-            date: t.date,
-            party: t.party || 'Uncategorized',
-            description: t.remarks,
-            category: 'TDS',
-            taxableAmount: t.amount - (t.gstAmount || 0),
-            taxAmount: t.tdsAmount,
-            rateLabel: `${t.tdsRate || 10}% TDS`,
-          });
-        }
-      });
-
-    return list;
-  }, [state.transactions, state.selectedCompanyId]);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return taxEntries.filter((e) => {
-      if (categoryFilter !== 'all' && e.category !== categoryFilter) return false;
-      if (monthFilter !== 'all' && !e.date.startsWith(monthFilter)) return false;
-      if (q && !e.party.toLowerCase().includes(q) && !e.txnCode.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [taxEntries, categoryFilter, monthFilter, search]);
-
-  const summary = useMemo(() => {
-    const scopeEntries = monthFilter === 'all' ? taxEntries : taxEntries.filter((e) => e.date.startsWith(monthFilter));
-    const output = scopeEntries.filter((e) => e.category === 'GST Output');
-    const input = scopeEntries.filter((e) => e.category === 'GST Input');
-    const tds = scopeEntries.filter((e) => e.category === 'TDS');
-    const gstCollected = output.reduce((s, e) => s + e.taxAmount, 0);
-    const gstPaid = input.reduce((s, e) => s + e.taxAmount, 0);
-    const netGst = Math.max(0, gstCollected - gstPaid);
-    const tdsTotal = tds.reduce((s, e) => s + e.taxAmount, 0);
-    return {
-      gstCollected,
-      outputCount: output.length,
-      gstPaid,
-      inputCount: input.length,
-      netGst,
-      totalGstTxns: output.length + input.length,
-      tdsTotal,
-      tdsCount: tds.length,
-    };
-  }, [taxEntries, monthFilter]);
+  const inScope = useMemo(() => taxEntries(state, state.selectedCompanyId).filter((e) => inPeriod(e.date, period, periods.start)), [state, period, periods.start]);
+  const q = search.trim().toLowerCase();
+  const rows = inScope.filter((e) => (kind === 'all' || e.kind === kind) && (!q || `${e.party} ${e.code} ${e.details}`.toLowerCase().includes(q)));
+  const sum = (k: TaxKind) => inScope.filter((e) => e.kind === k).reduce((n, e) => n + e.tax, 0);
+  const count = (k: TaxKind) => inScope.filter((e) => e.kind === k).length;
+  const net = sum('GST Output') - sum('GST Input');
 
   return (
     <div className="space-y-6">
-      {/* 4 Summary Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-[12px] border border-[#e2e8f0] bg-white p-5 shadow-xs">
-          <div className="flex justify-between text-[12px] text-[#475569]">
-            <span>GST Collected (Income)</span>
-            <span>{summary.outputCount} Invoices</span>
-          </div>
-          <p className="mt-1.5 text-[22px] font-bold text-[#0f172a]">{formatINR(summary.gstCollected)}</p>
-        </div>
-        <div className="rounded-[12px] border border-[#e2e8f0] bg-white p-5 shadow-xs">
-          <div className="flex justify-between text-[12px] text-[#475569]">
-            <span>GST Paid (ITC Input)</span>
-            <span>{summary.inputCount} Bills</span>
-          </div>
-          <p className="mt-1.5 text-[22px] font-bold text-[#16a34a]">{formatINR(summary.gstPaid)}</p>
-        </div>
-        <div className="rounded-[12px] border border-[#e2e8f0] bg-white p-5 shadow-xs">
-          <div className="flex justify-between text-[12px] text-[#475569]">
-            <span>Net GST Payable</span>
-            <span>{summary.totalGstTxns} Txns</span>
-          </div>
-          <p className="mt-1.5 text-[22px] font-bold text-[#004cb6]">{formatINR(summary.netGst)}</p>
-        </div>
-        <div className="rounded-[12px] border border-[#e2e8f0] bg-white p-5 shadow-xs">
-          <div className="flex justify-between text-[12px] text-[#475569]">
-            <span>TDS Deducted</span>
-            <span>{summary.tdsCount} TDS Entries</span>
-          </div>
-          <p className="mt-1.5 text-[22px] font-bold text-[#0f172a]">{formatINR(summary.tdsTotal)}</p>
-        </div>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <Tile label="GST on sales" note={`${count('GST Output')} entries`} value={formatINR(sum('GST Output'))} />
+        <Tile label="GST credit (ITC)" note={`${count('GST Input')} bills`} value={formatINR(sum('GST Input'))} color="text-[#16a34a]" />
+        <Tile label={net >= 0 ? 'Net GST to pay' : 'GST credit left over'} value={formatINR(Math.abs(net))} color={net >= 0 ? 'text-[#004cb6]' : 'text-[#16a34a]'} />
+        <Tile label="TDS clients kept back" note={`${count('TDS Receivable')}`} value={formatINR(sum('TDS Receivable'))} color="text-[#16a34a]" />
+        <Tile label="TDS you must deposit" note={`${count('TDS Payable')}`} value={formatINR(sum('TDS Payable'))} color="text-[#dc2626]" />
       </div>
+      <p className="text-[12px] text-[#64748b]">Worked out from your entries to help you prepare returns. Please check with your CA before filing.</p>
 
-      {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex h-[36px] w-[260px] items-center gap-2 rounded-[8px] border border-[#e2e8f0] bg-white px-3">
-            <Search className="h-4 w-4 text-[#64748b]" />
-            <input
-              id="tax-search"
-              aria-label="Search tax entries"
-              type="search"
-              placeholder="Search for anything"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-transparent text-[13px] focus:outline-none"
-            />
-          </div>
-          <select
-            id="tax-cat-filter"
-            aria-label="Filter tax entries by category"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value as 'all' | 'GST Output' | 'GST Input' | 'TDS')}
-            className="h-[36px] rounded-[8px] border border-[#e2e8f0] bg-white px-3 text-[13px]"
-          >
-            <option value="all">All Category</option>
-            <option value="GST Output">GST Output (Collected)</option>
-            <option value="GST Input">GST Input (ITC)</option>
-            <option value="TDS">TDS Deducted</option>
-          </select>
+        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+          <SearchBox label="Search tax entries" value={search} onChange={setSearch} />
+          <FilterSelect label="Tax type" value={kind} onChange={setKind} options={[['all', 'All taxes'], ['GST Output', 'GST on sales'], ['GST Input', 'GST credit (ITC)'], ['TDS Receivable', 'TDS kept back by clients'], ['TDS Payable', 'TDS to deposit']]} />
         </div>
-
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-[36px] items-center gap-1 rounded-[8px] border border-[#e2e8f0] bg-white px-2 text-[13px]">
-            <button type="button" onClick={() => setMonthFilter((m) => shiftMonth(m, -1))} className="rounded p-1 hover:bg-[#f1f5f9]">
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setMonthFilter((m) => (m === 'all' ? '2026-12' : 'all'))}
-              className="min-w-[92px] text-center font-medium"
-            >
-              {formatMonthLabel(monthFilter)}
-            </button>
-            <button type="button" onClick={() => setMonthFilter((m) => shiftMonth(m, 1))} className="rounded p-1 hover:bg-[#f1f5f9]">
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              downloadCSV(
-                `balanceos-tax-register-${monthFilter}.csv`,
-                ['Date', 'Txn Code', 'Party', 'Category', 'Taxable Value', 'Tax Amount', 'Rate'],
-                filtered.map((e) => [e.date, e.txnCode, e.party, e.category, e.taxableAmount, e.taxAmount, e.rateLabel])
-              );
-              pushToast('Tax register exported to CSV');
-            }}
-            className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e2e8f0] bg-white px-3.5 py-2 text-[13px] font-medium hover:bg-[#f8fafc]"
-          >
+        <div className="flex gap-2.5">
+          <PeriodSelect value={period} onChange={setPeriod} />
+          <button type="button" className={plainBtn} onClick={() => exportCsv('tax-register', ['Date', 'Document', 'Party', 'Tax', 'Rate %', 'Taxable value', 'Tax amount'], rows.map((e) => [e.date, e.code, e.party, e.kind, e.rate, e.taxable, e.tax]))}>
             <Download className="h-4 w-4" /> Export
           </button>
         </div>
       </div>
 
-      {/* Table */}
-      <div className="table-wrapper rounded-[12px] border border-[#e2e8f0] bg-white shadow-xs">
-        <table className="w-full border-collapse text-left text-[13px]">
-          <thead className="bg-[#f8fafc] text-[11px] font-semibold uppercase text-[#64748b]">
-            <tr>
-              <th scope="col" className="px-5 py-3">Date & Txn</th>
-              <th scope="col" className="px-5 py-3">Party & Description</th>
-              <th scope="col" className="px-5 py-3">Category</th>
-              <th scope="col" className="px-5 py-3 text-right">Taxable Value</th>
-              <th scope="col" className="px-5 py-3 text-right">Tax Amount</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#e2e8f0]">
-            {filtered.map((entry) => (
-              <tr
-                key={entry.id}
-                onClick={() => {
-                  setSelectedTxnId(entry.txnId);
-                  setActivePage('transactions');
-                }}
-                className="cursor-pointer hover:bg-[#f8fafc]"
-              >
-                <td className="px-5 py-3.5">
-                  <p className="font-medium">{formatDisplayDate(entry.date)}</p>
-                  <p className="font-mono text-[11px] text-[#64748b]">{entry.txnCode}</p>
-                </td>
-                <td className="px-5 py-3.5">
-                  <p className="font-medium text-[#0f172a]">{entry.party}</p>
-                  <p className="text-[12px] text-[#64748b]">{entry.description}</p>
-                </td>
-                <td className="px-5 py-3.5">
-                  <Badge
-                    label={entry.rateLabel}
-                    tone={entry.category === 'GST Output' ? 'blue' : entry.category === 'GST Input' ? 'green' : 'amber'}
-                  />
-                </td>
-                <td className="px-5 py-3.5 text-right text-[#475569]">{formatINR(entry.taxableAmount)}</td>
-                <td className="px-5 py-3.5 text-right font-semibold text-[#0f172a]">{formatINR(entry.taxAmount)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <Table className={card} heads={['Date & document', 'Party', 'Tax', 'Taxable value>', 'Tax>']} empty={!rows.length && <EmptyState title="No tax entries here" text="GST and TDS appear when an invoice, income or expense includes them." />}>
+        {rows.map((e) => (
+          <tr
+            key={e.id}
+            onClick={() => {
+              if (e.open.page === 'invoices') {
+                if (can('invoices')) onOpenInvoice(e.open.id);
+              } else if (can('transactions')) {
+                setSelectedTxnId(e.open.id);
+                setActivePage('transactions');
+              }
+            }}
+            className="cursor-pointer hover:bg-[#f8fafc]"
+          >
+            <td className="whitespace-nowrap px-5 py-3.5">
+              <p className="font-medium">{formatDisplayDate(e.date)}</p>
+              <p className="font-mono text-[11px] text-[#64748b]">{e.code}</p>
+            </td>
+            <td className="px-5 py-3.5">
+              <p className="font-medium">{e.party}</p>
+              <p className="text-[12px] text-[#64748b]">{e.details}</p>
+            </td>
+            <td className="px-5 py-3.5">
+              <Badge label={`${e.kind} ${e.rate}%`} tone={TONE[e.kind]} />
+            </td>
+            <td className="whitespace-nowrap px-5 py-3.5 text-right text-[#475569]">{formatINR(e.taxable)}</td>
+            <td className="whitespace-nowrap px-5 py-3.5 text-right font-semibold">{formatINR(e.tax)}</td>
+          </tr>
+        ))}
+      </Table>
     </div>
   );
 };

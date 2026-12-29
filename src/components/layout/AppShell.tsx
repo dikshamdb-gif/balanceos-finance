@@ -14,17 +14,28 @@ import {
   Bell,
   Plus,
   ChevronsUpDown,
+  BarChart3,
   LogOut,
-  Shield,
-  KeyRound,
-  RotateCcw,
   Menu,
   X,
 } from 'lucide-react';
-import { useFinance } from '../../context/FinanceContext';
+import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import type { PageId } from '../../types/finance';
-import { currentMonthISO, formatINR } from '../../utils/format';
+import { invoiceDue } from '../../context/FinanceContext';
+import { currentMonthISO, formatINR, formatMoney, timeAgo } from '../../utils/format';
+import logoUrl from '../../assets/balanceos-logo.svg';
+import { Field, plainBtn, primaryBtn, useConfirm } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace React.JSX {
+    interface IntrinsicElements {
+      'claude-share': React.HTMLAttributes<HTMLElement>;
+      'claude-people': React.HTMLAttributes<HTMLElement>;
+    }
+  }
+}
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -41,11 +52,12 @@ const NAV_ITEMS: Array<{ id: PageId; label: string; icon: React.ComponentType<{ 
   { id: 'employee-loans', label: 'Employee Loans', icon: Briefcase },
   { id: 'withdrawals', label: 'Withdrawals', icon: UserCheck },
   { id: 'taxes', label: 'Taxes', icon: Percent },
+  { id: 'reports', label: 'Reports', icon: BarChart3 },
 ];
 
 const PAGE_TITLES: Record<PageId, string> = {
   dashboard: 'Dashboard',
-  transactions: 'Transaction',
+  transactions: 'Transactions',
   invoices: 'Invoices',
   'borrow-lend': 'Borrow & Lend',
   banking: 'Banking',
@@ -53,6 +65,7 @@ const PAGE_TITLES: Record<PageId, string> = {
   'employee-loans': 'Employee Loans',
   withdrawals: 'Withdrawals',
   taxes: 'Taxes',
+  reports: 'Reports',
   settings: 'Settings',
 };
 
@@ -65,13 +78,14 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
     setSelectedCompanyId,
     setSelectedTxnId,
     setAuthScreen,
-    resetDemoData,
-    startFreshWorkspace,
+    loadSampleData,
     updateCurrentUser,
+    notifications,
+    can,
+    sync,
+    retrySync,
     markNotificationRead,
     markAllNotificationsRead,
-    toasts,
-    dismissToast,
   } = useFinance();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -80,25 +94,31 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
   const [notifOpen, setNotifOpen] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [profileTab, setProfileTab] = useState<'general' | 'password' | '2fa'>('general');
+  const confirm = useConfirm();
 
   // Profile form state
   const [profName, setProfName] = useState(state.currentUser.name);
   const [profPhone, setProfPhone] = useState(state.currentUser.phone);
   const [profDefaultComp, setProfDefaultComp] = useState(state.currentUser.defaultCompanyId);
-  const [curPwd, setCurPwd] = useState('MadBrains@2026!');
-  const [newPwd, setNewPwd] = useState('');
-  const [confPwd, setConfPwd] = useState('');
-  const [totpCode, setTotpCode] = useState('482910');
 
-  const unreadCount = state.notifications.filter((n) => !n.read).length;
+  const unreadCount = notifications.filter((n) => !n.read).length;
   const activeMonth = currentMonthISO();
   const syncedLabel = new Date(lastSyncedAt).toLocaleTimeString('en-IN', {
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
+    hour12: true,
   });
+
+  const syncBadge = {
+    saved: { text: `Saved • ${syncedLabel}`, dot: 'bg-[#16a34a]', cls: 'border-[#bbf7d0] bg-[#f0fdf4] text-[#166534]', tip: 'Everything is saved and shared live with everyone who has this page' },
+    saving: { text: 'Saving…', dot: 'bg-[#d97706]', cls: 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]', tip: 'Sending your changes' },
+    local: { text: 'Saved on this device', dot: 'bg-[#64748b]', cls: 'border-[#e2e8f0] bg-[#f8fafc] text-[#475569]', tip: 'Data is kept in this browser only' },
+    readonly: { text: 'View only', dot: 'bg-[#64748b]', cls: 'border-[#e2e8f0] bg-[#f8fafc] text-[#475569]', tip: 'You can look but not change anything' },
+    offline: { text: 'Not connected', dot: 'bg-[#dc2626]', cls: 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]', tip: 'Live updates stopped. Reload the page to reconnect.' },
+    error: { text: 'Not saved • Retry', dot: 'bg-[#dc2626]', cls: 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]', tip: 'Some changes are not saved yet. Press to try again.' },
+  }[sync];
+  const allowed = (page: PageId) => can(PAGE_PERMISSION[page]);
+  const initials = state.currentUser.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -114,21 +134,21 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
 
   // Live partner pills (current month)
   const partnerSummaries = useMemo(() => {
-    const cap = state.withdrawalPolicy.globalMonthlyLimit || 100000;
     return state.partners.slice(0, 3).map((p) => {
       const drawn = state.withdrawals
         .filter((w) => w.partnerId === p.id && w.status === 'Completed' && w.date.startsWith(activeMonth))
         .reduce((s, w) => s + w.amount, 0);
-      const pct = Math.min(100, Math.round((drawn / cap) * 100));
+      const cap = p.monthlyLimit || state.withdrawalPolicy.globalMonthlyLimit;
+      const pct = cap > 0 ? Math.round((drawn / cap) * 100) : 0;
       return {
         ...p,
-        displayLabel: p.isCurrentUser ? 'You' : p.name,
+        displayLabel: p.email.toLowerCase() === state.currentUser.email.toLowerCase() ? 'You' : p.name,
         drawn,
         cap,
         pct,
       };
     });
-  }, [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, activeMonth]);
+  }, [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, state.currentUser.email, activeMonth]);
 
   const searchResults = useMemo(() => {
     const q = globalQuery.trim().toLowerCase();
@@ -158,7 +178,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
         results.push({
           kind: 'Invoice',
           title: `${inv.invoiceNo} — ${inv.client}`,
-          subtitle: `${inv.status}`,
+          subtitle: inv.status === 'Paid' ? 'Paid' : `${inv.status} • ${formatMoney(invoiceDue(inv), inv.currency)} due`,
           page: 'invoices',
         });
       }
@@ -208,8 +228,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
       }
     }
 
-    return results.slice(0, 10);
-  }, [globalQuery, state.transactions, state.invoices, state.accounts, state.folders, state.facilities, state.employeeLoans]);
+    return results.filter((x) => can(PAGE_PERMISSION[x.page])).slice(0, 10);
+  }, [globalQuery, state.transactions, state.invoices, state.accounts, state.folders, state.facilities, state.employeeLoans, can, state.currentUser.role]);
 
   const navigate = (page: PageId) => {
     setActivePage(page);
@@ -220,7 +240,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-[#0c234b] text-white">
-      <div className="space-y-4 p-4">
+      <div className="space-y-4 overflow-y-auto p-4">
         {/* Brand card */}
         <button
           type="button"
@@ -228,7 +248,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
           className="flex w-full items-center gap-2.5 rounded-[12px] bg-white px-4 py-2 text-left shadow-xs"
         >
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[#ea580c]">
-            <img src="/assets/balanceos-logo.svg" alt="" className="h-4 w-4" />
+            <img src={logoUrl} alt="" className="h-4 w-4" />
           </span>
           <span className="text-[16px] font-semibold leading-[20px] text-[#0f172a]">BalanceOS</span>
         </button>
@@ -260,7 +280,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
 
         {/* Navigation */}
         <nav aria-label="Main navigation" className="space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => allowed(item.id)).map((item) => {
             const Icon = item.icon;
             const isActive = activePage === item.id;
             return (
@@ -288,23 +308,23 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
         <button
           type="button"
           onClick={() => {
-            setProfileTab('general');
+            setProfName(state.currentUser.name);
+            setProfPhone(state.currentUser.phone);
+            setProfDefaultComp(state.currentUser.defaultCompanyId);
             setProfileOpen(true);
           }}
           className="flex min-w-0 items-center gap-2.5 rounded-[8px] p-1 text-left hover:bg-[#163567]"
         >
-          <img
-            src="/assets/arjun-mehta.png"
-            alt={state.currentUser.name}
-            className="h-8 w-8 shrink-0 rounded-full object-cover"
-          />
+          <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ea580c] text-[12px] font-semibold text-white">
+            {initials}
+          </span>
           <div className="min-w-0">
             <p className="truncate text-[12px] font-medium text-white">{state.currentUser.name}</p>
             <p className="truncate text-[12px] text-[#94a3b8]">{state.currentUser.role}</p>
           </div>
         </button>
 
-        <button
+        {allowed('settings') && <button
           type="button"
           onClick={() => navigate('settings')}
           aria-label="Open Settings"
@@ -315,7 +335,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
           }`}
         >
           <Settings className="h-4 w-4" />
-        </button>
+        </button>}
       </div>
     </div>
   );
@@ -352,7 +372,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Sticky Top Header */}
-        <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] bg-white px-6 py-3.5">
+        <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] bg-white px-4 py-3 sm:px-6 sm:py-3.5">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -362,22 +382,27 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
             >
               <Menu className="h-4 w-4" />
             </button>
-            <h1 className="text-[24px] font-semibold leading-[32px] tracking-[-0.25px] text-[#0f172a]">
+            <h1 className="text-[20px] font-semibold leading-[28px] sm:text-[24px] sm:leading-[32px] tracking-[-0.25px] text-[#0f172a]">
               {PAGE_TITLES[activePage]}
             </h1>
-            <span
-              title="All changes persist and sync across browser tabs in real time"
-              className="hidden items-center gap-1.5 rounded-full border border-[#bbf7d0] bg-[#f0fdf4] px-2.5 py-0.5 text-[11px] font-medium text-[#166534] sm:inline-flex"
+            <button
+              type="button"
+              title={syncBadge.tip}
+              aria-label={`${syncBadge.text}. ${syncBadge.tip}`}
+              onClick={sync === 'error' ? retrySync : undefined}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${sync === 'error' ? '' : '!cursor-default'} ${syncBadge.cls}`}
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-[#16a34a]" />
-              Live Sync • {syncedLabel}
-            </span>
+              <span className={`h-1.5 w-1.5 rounded-full ${syncBadge.dot}`} />
+              <span className="hidden sm:inline">{syncBadge.text}</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex w-full items-center gap-2.5 sm:w-auto">
+            <claude-people />
+            <claude-share />
             {/* 3 Partner Withdrawal Limit Pills */}
-            <div className="hidden items-center gap-2 xl:flex">
-              {partnerSummaries.map((p) => (
+            <div className="hidden items-center gap-2 2xl:flex">
+              {allowed('withdrawals') && partnerSummaries.map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -396,8 +421,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
             </div>
 
             {/* Global Search */}
-            <div className="relative">
-              <div className="flex h-[34px] w-[220px] items-center gap-2 rounded-[8px] border border-[#ebecee] bg-white px-3 sm:w-[250px]">
+            <div className="relative min-w-0 flex-1 sm:flex-none">
+              <div className="flex h-[34px] w-full items-center gap-2 rounded-[8px] border border-[#ebecee] bg-white px-3 sm:w-[250px]">
                 <Search className="h-4 w-4 shrink-0 text-[#64748b]" />
                 <input
                   id="global-search"
@@ -416,7 +441,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
               </div>
 
               {searchOpen && globalQuery.trim().length > 0 && (
-                <div className="absolute right-0 top-[40px] z-40 w-[340px] rounded-[10px] border border-[#e2e8f0] bg-white p-2 shadow-xl">
+                <div className="absolute right-0 top-[40px] z-40 w-[min(340px,calc(100vw-2rem))] rounded-[10px] border border-[#e2e8f0] bg-white p-2 shadow-xl">
                   <div className="flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-[#64748b]">
                     <span>SEARCH RESULTS</span>
                     <button type="button" onClick={() => setSearchOpen(false)} className="text-[#004cb6] hover:underline">
@@ -472,7 +497,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 top-[40px] z-40 w-[340px] rounded-[12px] border border-[#e2e8f0] bg-white shadow-xl">
+                <div className="absolute right-0 top-[40px] z-40 w-[min(340px,calc(100vw-2rem))] rounded-[12px] border border-[#e2e8f0] bg-white shadow-xl">
                   <div className="flex items-center justify-between border-b border-[#e2e8f0] px-4 py-3">
                     <span className="text-[14px] font-semibold">Notifications ({unreadCount})</span>
                     <button
@@ -484,7 +509,8 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
                     </button>
                   </div>
                   <div className="max-h-[320px] divide-y divide-[#f1f5f9] overflow-y-auto">
-                    {state.notifications.map((n) => (
+                    {notifications.length === 0 && <p className="px-4 py-8 text-center text-[13px] text-[#64748b]">Nothing needs your attention.</p>}
+                    {notifications.map((n) => (
                       <button
                         key={n.id}
                         type="button"
@@ -499,7 +525,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-[#004cb6]">{n.category}</span>
-                          <span className="text-[11px] text-[#64748b]">{n.timeAgo}</span>
+                          <span className="text-[11px] text-[#64748b]">{timeAgo(n.at)}</span>
                         </div>
                         <p className="mt-1 text-[13px] text-[#0f172a]">{n.title}</p>
                       </button>
@@ -529,14 +555,14 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
                     Quick Record
                   </p>
                   {[
-                    { key: 'expense', label: 'New Expense (Batch)' },
+                    { key: 'expense', label: 'New Expense' },
                     { key: 'income', label: 'New Income / Receipt' },
                     { key: 'transfer', label: 'Bank Account Transfer' },
                     { key: 'invoice', label: 'Create Tax Invoice' },
                     { key: 'employee-loan', label: 'Employee Loan / Recovery' },
                     { key: 'withdraw', label: 'Partner Withdrawal' },
                     { key: 'borrow-lend', label: 'Borrow / Lend / Inter-Co.' },
-                  ].map((item) => (
+                  ].filter((item) => can(item.key === 'invoice' ? 'invoices' : item.key === 'employee-loan' ? 'employeeLoans' : item.key === 'withdraw' ? 'withdrawals' : item.key === 'borrow-lend' ? 'borrowLend' : 'transactions')).map((item) => (
                     <button
                       key={item.key}
                       type="button"
@@ -556,294 +582,80 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 p-6 lg:p-8">{children}</main>
+        <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
 
-      {/* Profile & Security Modal */}
-      <Modal
-        open={profileOpen}
-        onClose={() => setProfileOpen(false)}
-        title="Profile & Security"
-        subtitle={`${state.currentUser.name} • ${state.currentUser.role}`}
-        maxWidthClass="max-w-[680px]"
-      >
-        <div className="space-y-5">
-          <div className="flex gap-2 border-b border-[#e2e8f0] pb-3">
-            {[
-              { id: 'general' as const, label: 'Profile & Sessions', icon: Shield },
-              { id: 'password' as const, label: 'Change Password', icon: KeyRound },
-              { id: '2fa' as const, label: '2FA Authenticator', icon: Shield },
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setProfileTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[13px] font-medium ${
-                    profileTab === t.id
-                      ? 'bg-[#eff6ff] text-[#004cb6]'
-                      : 'text-[#475569] hover:bg-[#f8fafc]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {t.label}
-                </button>
-              );
-            })}
+      <Modal open={profileOpen} onClose={() => setProfileOpen(false)} title="Your profile" subtitle={`${state.currentUser.email} • ${state.currentUser.role}`} maxWidthClass="max-w-[640px]">
+        <form
+          className="space-y-5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (updateCurrentUser({ name: profName, phone: profPhone, defaultCompanyId: profDefaultComp })) setProfileOpen(false);
+          }}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Full name">
+              <input required value={profName} onChange={(e) => setProfName(e.target.value)} />
+            </Field>
+            <Field label="Mobile number">
+              <input type="tel" value={profPhone} onChange={(e) => setProfPhone(e.target.value)} />
+            </Field>
+            <Field label="Company shown after sign-in" className="sm:col-span-2">
+              <select value={profDefaultComp} onChange={(e) => setProfDefaultComp(e.target.value)}>
+                <option value="all">All companies</option>
+                {state.companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
           </div>
-
-          {profileTab === 'general' && (
-            <div className="space-y-5">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label htmlFor="pf-name" className="block text-[12px] font-medium">
-                    Full Name
-                  </label>
-                  <input
-                    id="pf-name"
-                    value={profName}
-                    onChange={(e) => setProfName(e.target.value)}
-                    className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="pf-email" className="block text-[12px] font-medium">
-                    Work Email
-                  </label>
-                  <input
-                    id="pf-email"
-                    disabled
-                    value={state.currentUser.email}
-                    className="w-full rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] px-3 py-2 text-[14px] text-[#64748b]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="pf-phone" className="block text-[12px] font-medium">
-                    Mobile Number (2FA & Alerts)
-                  </label>
-                  <input
-                    id="pf-phone"
-                    value={profPhone}
-                    onChange={(e) => setProfPhone(e.target.value)}
-                    className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="pf-comp" className="block text-[12px] font-medium">
-                    Default Landing Company
-                  </label>
-                  <select
-                    id="pf-comp"
-                    value={profDefaultComp}
-                    onChange={(e) => setProfDefaultComp(e.target.value)}
-                    className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                  >
-                    <option value="all">{state.organization.orgName} (Consolidated)</option>
-                    {state.companies.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-                <p className="text-[13px] font-semibold text-[#0f172a]">Active Sessions (2)</p>
-                <div className="mt-2 space-y-2 text-[12px] text-[#475569]">
-                  <div className="flex justify-between">
-                    <span>MacBook Pro • Chrome (Bengaluru, IN)</span>
-                    <span className="font-semibold text-[#15803d]">Current Session</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>iPhone 16 Pro • Safari Mobile</span>
-                    <span>Active 2 hours ago</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] pt-4">
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      setAuthScreen('login');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[13px] font-medium text-[#334155] hover:bg-[#f8fafc]"
-                  >
-                    <LogOut className="h-3.5 w-3.5" /> Sign Out (Test Auth Flow)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      startFreshWorkspace();
-                    }}
-                    className="rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[13px] font-medium text-[#004cb6] hover:bg-[#eff6ff]"
-                  >
-                    Run Onboarding Wizard
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileOpen(false);
-                      resetDemoData();
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[13px] font-medium text-[#b45309] hover:bg-[#fef3c7]/40"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" /> Reset Demo Data
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateCurrentUser({
-                      name: profName,
-                      phone: profPhone,
-                      defaultCompanyId: profDefaultComp,
-                    });
-                    setProfileOpen(false);
-                  }}
-                  className="rounded-[8px] bg-[#004cb6] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0b63e5]"
-                >
-                  Save Profile
-                </button>
-              </div>
-            </div>
-          )}
-
-          {profileTab === 'password' && (
-            <form
-              className="space-y-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (newPwd && newPwd === confPwd) {
-                  updateCurrentUser({});
-                  setNewPwd('');
-                  setConfPwd('');
-                  setProfileOpen(false);
-                }
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setProfileOpen(false);
+                setAuthScreen('login');
               }}
+              className={plainBtn}
             >
-              <div className="space-y-1">
-                <label htmlFor="pf-cur-pwd" className="block text-[12px] font-medium">Current Password</label>
-                <input
-                  id="pf-cur-pwd"
-                  type="password"
-                  required
-                  value={curPwd}
-                  onChange={(e) => setCurPwd(e.target.value)}
-                  className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="pf-new-pwd" className="block text-[12px] font-medium">New Password</label>
-                <input
-                  id="pf-new-pwd"
-                  type="password"
-                  minLength={8}
-                  required
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="pf-conf-pwd" className="block text-[12px] font-medium">Confirm New Password</label>
-                <input
-                  id="pf-conf-pwd"
-                  type="password"
-                  minLength={8}
-                  required
-                  value={confPwd}
-                  onChange={(e) => setConfPwd(e.target.value)}
-                  className="w-full rounded-[8px] border border-[#e2e8f0] px-3 py-2 text-[14px]"
-                />
-                {confPwd && newPwd === confPwd && (
-                  <p className="text-[12px] font-medium text-[#15803d]">Passwords match</p>
-                )}
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  className="rounded-[8px] bg-[#004cb6] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0b63e5]"
-                >
-                  Update Password
-                </button>
-              </div>
-            </form>
-          )}
-
-          {profileTab === '2fa' && (
-            <div className="space-y-4">
-              <div className="rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-                <p className="text-[14px] font-semibold">Pair or Reconfigure Authenticator App</p>
-                <p className="mt-1 text-[13px] text-[#475569]">
-                  Scan the QR code with Google Authenticator or enter this setup key manually:
-                </p>
-                <div className="mt-3 flex flex-wrap items-center gap-4">
-                  <div className="flex h-24 w-24 items-center justify-center rounded-[8px] border border-[#cbd5e1] bg-white font-mono text-[11px] text-[#475569]">
-                    [QR • TOTP]
-                  </div>
-                  <div className="space-y-1">
-                    <p className="font-mono text-[13px] font-semibold text-[#0f172a]">MBGR-4821-BALO-9920</p>
-                    <p className="text-[12px] text-[#64748b]">
-                      Account: BalanceOS ({state.currentUser.email}) • Time-based (30s)
-                    </p>
-                  </div>
-                </div>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="pf-totp" className="block text-[12px] font-medium">Step 2 • Enter 6-digit code from your Authenticator App</label>
-                <input
-                  id="pf-totp"
-                  value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
-                  maxLength={6}
-                  className="w-[180px] rounded-[8px] border border-[#e2e8f0] px-3 py-2 font-mono text-[15px] tracking-widest"
-                />
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateCurrentUser({ twoFactorEnabled: true });
-                    setProfileOpen(false);
-                  }}
-                  className="rounded-[8px] bg-[#004cb6] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#0b63e5]"
-                >
-                  Verify & Save 2FA
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </Modal>
-
-      {/* Live Toast Region */}
-      <div aria-live="polite" className="fixed bottom-5 right-5 z-50 flex flex-col gap-2">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`flex items-center justify-between gap-3 rounded-[10px] border px-4 py-2.5 text-[13px] font-medium shadow-lg ${
-              t.tone === 'error'
-                ? 'border-[#fecaca] bg-[#fef2f2] text-[#991b1b]'
-                : t.tone === 'warning'
-                ? 'border-[#fde68a] bg-[#fffbeb] text-[#92400e]'
-                : t.tone === 'info'
-                ? 'border-[#bfdbfe] bg-[#eff6ff] text-[#1e40af]'
-                : 'border-[#bbf7d0] bg-[#f0fdf4] text-[#166534]'
-            }`}
-          >
-            <span>{t.text}</span>
-            <button type="button" onClick={() => dismissToast(t.id)} aria-label="Dismiss notification" className="opacity-70 hover:opacity-100">
-              <X className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" /> Sign out / switch person
+            </button>
+            <button type="submit" className={primaryBtn}>
+              Save profile
             </button>
           </div>
-        ))}
-      </div>
+        </form>
+        {allowed('settings') && (
+          <div className="mt-5 space-y-3 rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
+            <p className="text-[13px] font-semibold">Start with your own data</p>
+            <p className="text-[12px] text-[#475569]">Set up an empty workspace for your company, or bring the sample data back. Both replace everything here now.</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileOpen(false);
+                  setAuthScreen('onboarding-welcome');
+                }}
+                className={plainBtn}
+              >
+                Set up my company
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setProfileOpen(false);
+                  if (await confirm({ title: 'Load sample data?', text: `This removes ${state.transactions.length} entries, ${state.invoices.length} invoices and all other records here, for everyone using this page. It can not be undone.`, confirmLabel: 'Replace with sample data', danger: true })) loadSampleData();
+                }}
+                className={plainBtn}
+              >
+                Load sample data
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

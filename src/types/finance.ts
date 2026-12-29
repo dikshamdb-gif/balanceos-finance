@@ -8,6 +8,7 @@ export type PageId =
   | 'employee-loans'
   | 'withdrawals'
   | 'taxes'
+  | 'reports'
   | 'settings';
 
 export type AuthScreen =
@@ -44,6 +45,8 @@ export interface OrganizationSettings {
   setupFyDone: boolean;
   setupTaxDone: boolean;
   showPrereqBanner: boolean;
+  /** Rupees per US dollar, used to value open USD invoices everywhere in the app. */
+  usdInrRate: number;
 }
 
 export interface Company {
@@ -56,6 +59,8 @@ export interface Company {
   gstin: string;
   filingFrequency: 'Monthly' | 'Quarterly';
   tan?: string;
+  address?: string;
+  seq?: number;
 }
 
 export type AccountType = 'Bank' | 'Cash' | 'Corporate Card';
@@ -77,8 +82,13 @@ export interface BankAccount {
   last4?: string;
   creditLimit?: number;
   statementDueDay?: string;
+  /** Balance (or card utilisation) on asOfDate, before any recorded transaction. This is what is stored. */
+  openingBalance: number;
+  /** Derived: openingBalance plus every recorded transaction. Never stored. */
   balance: number;
   asOfDate: string;
+  archived?: boolean;
+  seq?: number;
 }
 
 export interface Transaction {
@@ -92,7 +102,7 @@ export interface Transaction {
   remarks: string;
   accountId: string;
   toAccountId?: string;
-  amount: number; // positive base INR amount
+  amount: number; // positive INR that moved through the account (after TDS)
   currency?: 'INR' | 'USD';
   foreignAmount?: number;
   exchangeRate?: number;
@@ -107,14 +117,20 @@ export interface Transaction {
   loanId?: string;
   loanEventId?: string;
   loanAction?: 'disburse' | 'recovery';
+  channel?: string;
   facilityId?: string;
   facilityEventId?: string;
   facilityAction?: 'create' | 'event';
+  /** Part of amount that is interest rather than principal (Borrow / Lend / Inter-Company). */
+  interestComponent?: number;
   partnerId?: string;
   withdrawalId?: string;
   incomplete?: boolean;
   updatedBy: string;
   attachmentName?: string;
+  attachmentId?: string;
+  importKey?: string;
+  seq?: number;
 }
 
 export interface InvoiceLineItem {
@@ -140,6 +156,8 @@ export interface Invoice {
   date: string;
   dueDate: string;
   client: string;
+  clientGstin?: string;
+  clientAddress?: string;
   currency: 'INR' | 'USD';
   gstEnabled: boolean;
   gstRate: number;
@@ -155,6 +173,8 @@ export interface Invoice {
   paymentLinks: InvoicePaymentLink[];
   notes?: string;
   attachmentName?: string;
+  attachmentId?: string;
+  seq?: number;
 }
 
 export interface InvoiceSettings {
@@ -188,7 +208,7 @@ export interface BorrowLendFacility {
   accountId: string;
   toAccountId?: string;
   principalAmount: number;
-  settledAmount: number;
+  settledAmount: number; // derived
   interestRate: number;
   tenureMonths: number;
   installmentAmount: number;
@@ -196,8 +216,9 @@ export interface BorrowLendFacility {
   maturityDate: string;
   utr: string;
   purpose: string;
-  status: 'Active' | 'Settled';
-  events: BorrowLendEvent[];
+  status: 'Active' | 'Settled'; // derived
+  events: BorrowLendEvent[]; // derived
+  seq?: number;
 }
 
 export interface EmployeeLoanEvent {
@@ -217,7 +238,9 @@ export interface EmployeeLoan {
   employeeName: string;
   department: string;
   principalAmount: number;
-  recoveredAmount: number;
+  /** Recovered before the loan was entered here. */
+  openingRecovered: number;
+  recoveredAmount: number; // derived
   interestRate: number;
   tenureMonths: number;
   installmentAmount: number;
@@ -226,8 +249,9 @@ export interface EmployeeLoan {
   disbursementDate: string;
   expectedClosureDate: string;
   purpose: string;
-  status: 'Active' | 'Closed';
-  events: EmployeeLoanEvent[];
+  status: 'Active' | 'Closed'; // derived
+  events: EmployeeLoanEvent[]; // derived
+  seq?: number;
 }
 
 export interface PartnerProfile {
@@ -238,6 +262,7 @@ export interface PartnerProfile {
   monthlyLimit: number;
   annualLimit: number;
   isCurrentUser?: boolean;
+  seq?: number;
 }
 
 export interface WithdrawalPolicy {
@@ -259,6 +284,8 @@ export interface PartnerWithdrawal {
   utr: string;
   remarks: string;
   status: 'Completed' | 'Pending Approval' | 'Rejected';
+  decidedBy?: string;
+  seq?: number;
 }
 
 export interface TagItem {
@@ -267,6 +294,7 @@ export interface TagItem {
   description: string;
   color: 'blue' | 'green' | 'amber' | 'purple' | 'rose';
   active: boolean;
+  seq?: number;
 }
 
 export interface FolderItem {
@@ -275,6 +303,7 @@ export interface FolderItem {
   tagId: string;
   description: string;
   companyId: string;
+  seq?: number;
 }
 
 export interface UserItem {
@@ -286,6 +315,8 @@ export interface UserItem {
   companyScope: string;
   status: 'Active' | 'Invited';
   twoFactorEnabled: boolean;
+  defaultCompanyId?: string;
+  seq?: number;
 }
 
 export interface RolePermissionMatrix {
@@ -303,20 +334,21 @@ export interface RolePermissionMatrix {
     taxes: boolean;
     settings: boolean;
   };
+  seq?: number;
 }
 
 export interface NotificationItem {
   id: string;
   category: 'Invoices & Payments' | 'Banking & Imports' | 'Team & Access' | 'Compliance';
   title: string;
-  timeAgo: string;
+  at: string; // ISO time
   read: boolean;
   targetPage: PageId;
 }
 
 export interface AuditLogEntry {
   id: string;
-  timestamp: string;
+  at: string; // ISO time
   actor: string;
   module: string;
   action: string;
@@ -329,11 +361,14 @@ export interface NotificationPreference {
   description: string;
   web: boolean;
   email: boolean;
+  seq?: number;
 }
 
 export interface AppState {
   authScreen: AuthScreen;
+  /** Derived from users + the signed-in email. */
   currentUser: {
+    id: string;
     name: string;
     email: string;
     phone: string;

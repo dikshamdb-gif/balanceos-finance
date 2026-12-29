@@ -1,8 +1,11 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { INITIAL_STATE } from '../data/seedData';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
+import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
+import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
+import { importKey, type StatementRow } from '../lib/statement';
+import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
 import type {
   AppState,
-  AuditLogEntry,
   AuthScreen,
   BankAccount,
   BorrowLendFacility,
@@ -10,40 +13,135 @@ import type {
   EmployeeLoan,
   FolderItem,
   Invoice,
+  InvoicePaymentLink,
   InvoiceSettings,
+  NotificationItem,
   OrganizationSettings,
   PageId,
+  PartnerProfile,
   RolePermissionMatrix,
   TagItem,
   Transaction,
-  TransactionType,
   UserItem,
   WithdrawalPolicy,
 } from '../types/finance';
-import { currentMonthISO, formatINR, todayISO, uid } from '../utils/format';
+import { formatINR, formatMoney, setNumberGrouping, todayISO, uid } from '../utils/format';
 
-const STORAGE_KEY = 'balanceos_finance_state_v3';
-const SYNC_CHANNEL = 'balanceos_live_sync_v3';
+const LOCAL_KEY = 'balanceos_workspace_v4';
+const DEVICE_KEY = 'balanceos_device_v4';
+const AUDIT_CAP = 300;
+const NOTIFICATION_CAP = 60;
 
-interface ToastMessage {
+export type PermissionKey = keyof RolePermissionMatrix['permissions'];
+export const PAGE_PERMISSION: Record<PageId, PermissionKey> = {
+  dashboard: 'dashboard',
+  transactions: 'transactions',
+  invoices: 'invoices',
+  'borrow-lend': 'borrowLend',
+  banking: 'banking',
+  folders: 'transactions',
+  'employee-loans': 'employeeLoans',
+  withdrawals: 'withdrawals',
+  taxes: 'taxes',
+  reports: 'dashboard',
+  settings: 'settings',
+};
+const AREA_LABEL: Record<PermissionKey, string> = {
+  dashboard: 'the dashboard',
+  transactions: 'transactions',
+  invoices: 'invoices',
+  banking: 'bank accounts',
+  borrowLend: 'borrow & lend',
+  employeeLoans: 'employee loans',
+  withdrawals: 'withdrawals',
+  taxes: 'taxes',
+  settings: 'settings',
+};
+export const ADMIN_ROLE_ID = 'role-admin';
+
+export interface ToastMessage {
   id: string;
   text: string;
   tone: 'success' | 'info' | 'warning' | 'error';
 }
 
-interface ExpenseBatchRow {
+export interface ExpenseBatchRow {
   date: string;
   party: string;
   folderId?: string;
+  amount: number; // bill value, GST included
+  gstInclusive: boolean;
+  gstRate: number;
+  tdsAmount?: number;
+  utr?: string;
+  remarks: string;
+  attachmentName?: string;
+  attachmentId?: string;
+}
+
+interface IncomeInput {
+  companyId: string;
+  accountId: string;
+  date: string;
+  client: string;
+  folderId?: string;
+  invoiceId?: string;
+  currency: 'INR' | 'USD';
+  receivedAmount: number;
+  exchangeRate?: number;
+  tdsWithheld?: number;
+  gstRate?: number;
+  utr: string;
+  remarks: string;
+  attachmentName?: string;
+  attachmentId?: string;
+}
+
+export interface TransactionPatch {
+  date: string;
+  party: string;
+  folderId?: string;
+  remarks: string;
+  accountId: string;
+  toAccountId?: string;
   amount: number;
   gstInclusive: boolean;
   gstRate: number;
-  remarks: string;
+  tdsAmount: number;
+  utr: string;
   attachmentName?: string;
+  attachmentId?: string;
 }
+
+export type InvoiceDraft = Omit<Invoice, 'id' | 'paidAmount' | 'status' | 'seq'>;
+type AccountDraft = Omit<BankAccount, 'id' | 'balance' | 'seq'>;
+type FacilityDraft = Omit<BorrowLendFacility, 'id' | 'code' | 'settledAmount' | 'status' | 'events' | 'seq'>;
+
+export interface NewWorkspace {
+  user: { name: string; email: string; phone: string };
+  orgName: string;
+  company: Omit<Company, 'id'>;
+  financialYearCycle: string;
+  booksFrom: string;
+  numbering: 'indian' | 'international';
+}
+
+/** connecting: waiting for the shared database. empty: connected, nothing stored yet. */
+export type Phase = 'connecting' | 'empty' | 'ready';
+export type Sync = SyncState | 'local' | 'readonly' | 'offline';
+
+type Result = AppState | string;
 
 interface FinanceContextValue {
   state: AppState;
+  phase: Phase;
+  sync: Sync;
+  slowConnect: boolean;
+  useThisDeviceOnly: () => void;
+  retrySync: () => void;
+  can: (key: PermissionKey) => boolean;
+  isAdmin: boolean;
+  notifications: NotificationItem[];
   lastSyncedAt: number;
   activePage: PageId;
   setActivePage: (page: PageId) => void;
@@ -53,1588 +151,1185 @@ interface FinanceContextValue {
   pushToast: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
 
-  // Auth & Onboarding
   setAuthScreen: (screen: AuthScreen) => void;
   setSelectedCompanyId: (companyId: string) => void;
-  signInUser: (email: string) => void;
-  signUpUser: (name: string, email: string, phone: string) => void;
-  completeOnboardingOrg: (company: Omit<Company, 'id'>, orgName: string) => void;
-  completeOnboardingFy: (fy: string, booksFrom: string, currency: 'INR' | 'USD', numbering: 'indian' | 'international') => void;
-  finishOnboarding: () => void;
-  startFreshWorkspace: () => void;
-  resetDemoData: () => void;
-  updateCurrentUser: (patch: Partial<AppState['currentUser']>) => void;
+  signInUser: (email: string) => boolean;
+  createWorkspace: (input: NewWorkspace) => boolean;
+  loadSampleData: () => boolean;
+  updateCurrentUser: (patch: Partial<Pick<AppState['currentUser'], 'name' | 'email' | 'phone' | 'defaultCompanyId'>>) => boolean;
 
-  // Transactions
-  addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => void;
-  addIncome: (input: {
-    companyId: string;
-    accountId: string;
-    date: string;
-    client: string;
-    folderId?: string;
-    invoiceId?: string;
-    currency: 'INR' | 'USD';
-    receivedAmount: number;
-    exchangeRate?: number;
-    tdsWithheld?: number;
-    utr: string;
-    remarks: string;
-    attachmentName?: string;
-  }) => void;
-  addTransfer: (input: {
-    companyId: string;
-    fromAccountId: string;
-    toAccountId: string;
-    date: string;
-    amount: number;
-    transferMode: string;
-    utr: string;
-    remarks: string;
-  }) => void;
-  completeTransaction: (txnId: string, party: string, type: TransactionType, folderId?: string) => void;
-  updateTransaction: (
-    txnId: string,
-    patch: {
-      date: string;
-      party: string;
-      folderId?: string;
-      remarks: string;
-      accountId: string;
-      amount: number;
-      gstInclusive: boolean;
-      gstRate: number;
-      tdsAmount: number;
-      utr: string;
-      attachmentName?: string;
-    }
-  ) => void;
-  deleteTransaction: (txnId: string) => void;
-  bulkDeleteTransactions: (txnIds: string[]) => void;
-  importStatementRows: (
-    companyId: string,
-    accountId: string,
-    rows: Array<{ date: string; narration: string; party: string; folderId?: string; type: 'Income' | 'Expense'; amount: number; utr: string; incomplete: boolean }>
-  ) => void;
+  addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => boolean;
+  addIncome: (input: IncomeInput) => boolean;
+  addTransfer: (input: { companyId: string; fromAccountId: string; toAccountId: string; date: string; amount: number; transferMode: string; utr: string; remarks: string }) => boolean;
+  completeTransaction: (txnId: string, party: string, type: 'Income' | 'Expense', folderId?: string, gstRate?: number) => boolean;
+  updateTransaction: (txnId: string, patch: TransactionPatch) => boolean;
+  deleteTransactions: (txnIds: string[]) => boolean;
+  importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { party: string; folderId?: string }>) => boolean;
 
-  // Invoices
-  createInvoice: (inv: Omit<Invoice, 'id' | 'paidAmount' | 'status'>) => void;
-  recordInvoicePayment: (input: {
-    invoiceId: string;
-    receivedAmount: number;
-    exchangeRate?: number;
-    tdsWithheld?: number;
-    accountId: string;
-    date: string;
-    utr: string;
-  }) => void;
-  updateInvoiceSettings: (settings: InvoiceSettings) => void;
+  createInvoice: (inv: InvoiceDraft) => boolean;
+  updateInvoice: (id: string, inv: InvoiceDraft) => boolean;
+  deleteInvoice: (id: string) => boolean;
+  addPaymentLink: (invoiceId: string, link: Omit<InvoicePaymentLink, 'id'>) => boolean;
+  removePaymentLink: (invoiceId: string, linkId: string) => boolean;
+  recordInvoicePayment: (input: { invoiceId: string; receivedAmount: number; exchangeRate?: number; tdsWithheld?: number; accountId: string; date: string; utr: string }) => boolean;
+  updateInvoiceSettings: (settings: InvoiceSettings) => boolean;
 
-  // Banking
-  addBankAccount: (acc: Omit<BankAccount, 'id'>, replenishFromAccountId?: string) => void;
+  addBankAccount: (acc: AccountDraft, replenishFrom?: { accountId: string; amount: number }) => boolean;
+  updateBankAccount: (id: string, patch: Partial<AccountDraft>) => boolean;
+  deleteBankAccount: (id: string) => boolean;
 
-  // Borrow & Lend
-  createFacility: (input: Omit<BorrowLendFacility, 'id' | 'code' | 'settledAmount' | 'status' | 'events'>) => void;
-  recordFacilityEvent: (input: {
-    facilityId: string;
-    amount: number;
-    interestComponent: number;
-    accountId: string;
-    toAccountId?: string;
-    date: string;
-    utr: string;
-    remarks: string;
-  }) => void;
+  createFacility: (input: FacilityDraft) => boolean;
+  recordFacilityEvent: (input: { facilityId: string; amount: number; interestComponent: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string }) => boolean;
+  deleteFacility: (id: string) => boolean;
 
-  // Employee Loans
-  createEmployeeLoan: (input: {
-    companyId: string;
-    employeeName: string;
-    department: string;
-    principalAmount: number;
-    alreadyRecoveredAmount?: number;
-    interestRate: number;
-    tenureMonths: number;
-    installmentAmount: number;
-    recoveryMode: string;
-    disbursementAccountId: string;
-    disbursementDate: string;
-    expectedClosureDate: string;
-    purpose: string;
-    alreadyDisbursed: boolean;
-  }) => void;
-  recordEmployeeLoanRecovery: (input: {
-    loanId: string;
-    accountId: string;
-    amount: number;
-    channel: string;
-    date: string;
-    utr: string;
-    remarks: string;
-  }) => void;
+  createEmployeeLoan: (input: Omit<EmployeeLoan, 'id' | 'code' | 'recoveredAmount' | 'status' | 'events' | 'seq' | 'openingRecovered'> & { alreadyRecoveredAmount?: number; alreadyDisbursed: boolean }) => boolean;
+  recordEmployeeLoanRecovery: (input: { loanId: string; accountId: string; amount: number; channel: string; date: string; utr: string; remarks: string }) => boolean;
+  deleteEmployeeLoan: (id: string) => boolean;
 
-  // Withdrawals
-  recordWithdrawal: (input: {
-    partnerId: string;
-    companyId: string;
-    accountId: string;
-    amount: number;
-    withdrawalType: string;
-    date: string;
-    utr: string;
-    remarks: string;
-  }) => void;
-  approveWithdrawal: (withdrawalId: string) => void;
-  rejectWithdrawal: (withdrawalId: string) => void;
+  recordWithdrawal: (input: { partnerId: string; companyId: string; accountId: string; amount: number; withdrawalType: string; date: string; utr: string; remarks: string }) => boolean;
+  approveWithdrawal: (id: string) => boolean;
+  rejectWithdrawal: (id: string) => boolean;
+  savePartner: (partner: Omit<PartnerProfile, 'id' | 'seq'>, id?: string) => boolean;
+  deletePartner: (id: string) => boolean;
 
-  // Folders & Tags
-  addFolder: (folder: Omit<FolderItem, 'id'>) => void;
-  updateFolder: (folderId: string, patch: Partial<Omit<FolderItem, 'id'>>) => void;
-  deleteFolder: (folderId: string) => void;
-  addTag: (tag: Omit<TagItem, 'id'>) => void;
-  toggleTagStatus: (tagId: string) => void;
+  addFolder: (folder: Omit<FolderItem, 'id'>) => boolean;
+  updateFolder: (id: string, patch: Partial<Omit<FolderItem, 'id'>>) => boolean;
+  deleteFolder: (id: string) => boolean;
+  addTag: (tag: Omit<TagItem, 'id'>) => boolean;
+  toggleTagStatus: (id: string) => boolean;
+  deleteTag: (id: string) => boolean;
 
-  // Settings
-  updateOrganization: (patch: Partial<OrganizationSettings>) => void;
-  addCompany: (company: Omit<Company, 'id'>) => void;
-  updateWithdrawalPolicy: (policy: WithdrawalPolicy) => void;
-  inviteUser: (user: Omit<UserItem, 'id' | 'status' | 'twoFactorEnabled'>) => void;
-  removeUser: (userId: string) => void;
-  toggleRolePermission: (roleId: string, key: keyof RolePermissionMatrix['permissions']) => void;
-  addRole: (name: string, description: string, copyFromRoleId?: string) => void;
-  toggleNotificationPref: (id: string, channel: 'web' | 'email') => void;
+  updateOrganization: (patch: Partial<OrganizationSettings>) => boolean;
+  addCompany: (company: Omit<Company, 'id'>) => boolean;
+  updateCompany: (id: string, patch: Partial<Omit<Company, 'id'>>) => boolean;
+  deleteCompany: (id: string) => boolean;
+  updateWithdrawalPolicy: (policy: WithdrawalPolicy) => boolean;
+  inviteUser: (user: Omit<UserItem, 'id' | 'status' | 'twoFactorEnabled'>) => boolean;
+  updateUser: (id: string, patch: Partial<Pick<UserItem, 'role' | 'companyScope' | 'name' | 'phone' | 'status'>>) => boolean;
+  removeUser: (id: string) => boolean;
+  toggleRolePermission: (roleId: string, key: PermissionKey) => boolean;
+  addRole: (name: string, description: string, copyFromRoleId?: string) => boolean;
+  deleteRole: (id: string) => boolean;
+  toggleNotificationPref: (id: string, channel: 'web' | 'email') => boolean;
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
 
-function nowTimestamp(): string {
-  return new Date().toLocaleString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+/* ---------- Building blocks ---------- */
+
+interface Device {
+  email: string;
+  companyId: string;
+  authScreen: AuthScreen;
 }
 
-function nextTxnCode(transactions: Transaction[], offset = 0): string {
-  const maxNum = transactions.reduce((max, t) => {
-    const tail = Number.parseInt(t.txnCode.split('-').pop() || '0', 10);
-    return Number.isFinite(tail) && tail > max ? tail : max;
-  }, 891);
-  const year = todayISO().slice(0, 4);
-  return `TXN-${year}-${String(maxNum + 1 + offset).padStart(4, '0')}`;
+const EMPTY_ORG: OrganizationSettings = {
+  orgName: '',
+  primaryCurrency: 'INR',
+  financialYearCycle: 'April 1 – March 31',
+  booksBeginningFrom: todayISO(),
+  numberingFormat: 'indian',
+  setupOrgDone: false,
+  setupFyDone: false,
+  setupTaxDone: false,
+  showPrereqBanner: true,
+  usdInrRate: 86,
+};
+
+const seqNow = () => Date.now();
+
+function fromStored(data: Record<string, unknown[]> | Record<string, unknown>, device: Device): AppState {
+  const d = data as Record<string, Doc[]>;
+  const settings = Object.fromEntries((d.settings || []).map(({ id, ...body }) => [id as string, body]));
+  const base = {} as Record<string, unknown>;
+  for (const name of COLLECTIONS) base[name] = d[name] || [];
+  const s = {
+    ...base,
+    organization: { ...EMPTY_ORG, ...settings.organization },
+    invoiceSettings: { prefix: 'INV-', nextSequence: 1, defaultPaymentTermsDays: 15, ...settings.invoiceSettings },
+    withdrawalPolicy: { ...INITIAL_STATE.withdrawalPolicy, ...settings.withdrawalPolicy },
+  } as unknown as AppState;
+  return withDevice(derive(s), device);
 }
 
-/**
- * Applies a signed cashflow delta to a Bank/Cash/Corporate Card account.
- * For Bank & Cash: positive = balance increases; negative = balance decreases.
- * For Corporate Card: balance tracks utilized spend, so spending (direction='out') increases utilized balance
- * while repayments/reversals decrease utilized balance.
- */
-function adjustAccountBalance(
-  accounts: BankAccount[],
-  accountId: string,
-  amount: number,
-  direction: 'in' | 'out'
-): BankAccount[] {
-  return accounts.map((acc) => {
-    if (acc.id !== accountId) return acc;
-    if (acc.type === 'Corporate Card') {
-      const next = direction === 'out' ? acc.balance + amount : acc.balance - amount;
-      return { ...acc, balance: Math.max(0, next) };
-    }
-    const next = direction === 'in' ? acc.balance + amount : acc.balance - amount;
-    return { ...acc, balance: Math.max(0, next) };
-  });
-}
-
-function reverseSingleTransaction(prev: AppState, target: Transaction): AppState {
-  let accounts = prev.accounts;
-  let invoices = prev.invoices;
-  let facilities = prev.facilities;
-  let employeeLoans = prev.employeeLoans;
-  let withdrawals = prev.withdrawals;
-
-  if (target.type === 'Income') {
-    accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'out');
-    if (target.invoiceId) {
-      invoices = invoices.map((inv) => {
-        if (inv.id !== target.invoiceId) return inv;
-        const settledDelta =
-          inv.currency === 'USD'
-            ? target.foreignAmount || Math.round(target.amount / (target.exchangeRate || 96))
-            : target.amount + (target.tdsAmount || 0);
-        const newPaid = Math.max(0, inv.paidAmount - settledDelta);
-        const status =
-          newPaid >= inv.totalAmount
-            ? 'Paid'
-            : newPaid > 0
-            ? 'Partially Paid'
-            : inv.dueDate < todayISO()
-            ? 'Overdue'
-            : 'Pending';
-        return { ...inv, paidAmount: newPaid, status };
-      });
-    }
-  } else if (target.type === 'Expense') {
-    accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-  } else if (target.type === 'Transfer') {
-    accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-    if (target.toAccountId) {
-      accounts = adjustAccountBalance(accounts, target.toAccountId, target.amount, 'out');
-    }
-  } else if (target.type === 'Partner Withdraw') {
-    accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-    if (target.withdrawalId) {
-      withdrawals = withdrawals.filter((w) => w.id !== target.withdrawalId);
-    } else {
-      withdrawals = withdrawals.filter(
-        (w) => !(w.partnerId === target.partnerId && w.utr === target.utr && w.amount === target.amount)
-      );
-    }
-  } else if (target.type === 'Employee Loan' && target.loanId) {
-    if (target.loanAction === 'disburse') {
-      accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-      employeeLoans = employeeLoans.filter((l) => l.id !== target.loanId);
-    } else {
-      accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'out');
-      employeeLoans = employeeLoans.map((l) => {
-        if (l.id !== target.loanId) return l;
-        const newRec = Math.max(0, l.recoveredAmount - target.amount);
-        return {
-          ...l,
-          recoveredAmount: newRec,
-          status: newRec >= l.principalAmount ? 'Closed' : 'Active',
-          events: target.loanEventId
-            ? l.events.filter((ev) => ev.id !== target.loanEventId)
-            : l.events.filter((ev) => !(ev.utr === target.utr && ev.amount === target.amount)),
-        };
-      });
-    }
-  } else if ((target.type === 'Borrow' || target.type === 'Lend' || target.type === 'Inter-Company') && target.facilityId) {
-    const fac = facilities.find((f) => f.id === target.facilityId);
-    if (fac) {
-      if (target.facilityAction === 'create') {
-        if (target.type === 'Borrow') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'out');
-        } else if (target.type === 'Lend') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-        } else if (target.type === 'Inter-Company') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-          if (target.toAccountId) accounts = adjustAccountBalance(accounts, target.toAccountId, target.amount, 'out');
-        }
-        facilities = facilities.filter((f) => f.id !== target.facilityId);
-      } else {
-        const matchedEv = target.facilityEventId
-          ? fac.events.find((e) => e.id === target.facilityEventId)
-          : fac.events.find((e) => e.utr === target.utr && e.amount + e.interestComponent === target.amount);
-        const principalPart = matchedEv ? matchedEv.amount : target.amount;
-        if (target.type === 'Borrow') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-        } else if (target.type === 'Lend') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'out');
-        } else if (target.type === 'Inter-Company') {
-          accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-          if (target.toAccountId) accounts = adjustAccountBalance(accounts, target.toAccountId, target.amount, 'out');
-        }
-        facilities = facilities.map((f) => {
-          if (f.id !== target.facilityId) return f;
-          const newSettled = Math.max(0, f.settledAmount - principalPart);
-          return {
-            ...f,
-            settledAmount: newSettled,
-            status: newSettled >= f.principalAmount ? 'Settled' : 'Active',
-            events: matchedEv ? f.events.filter((e) => e.id !== matchedEv.id) : f.events,
-          };
-        });
-      }
-    }
-  }
-
+function withDevice(s: AppState, device: Device): AppState {
+  const user = s.users.find((u) => u.email.toLowerCase() === device.email.toLowerCase()) || s.users[0];
+  setNumberGrouping(s.organization.numberingFormat);
   return {
-    ...prev,
-    accounts,
-    invoices,
-    facilities,
-    employeeLoans,
-    withdrawals,
-    transactions: prev.transactions.filter((t) => t.id !== target.id),
+    ...s,
+    authScreen: device.authScreen,
+    selectedCompanyId: s.companies.some((c) => c.id === device.companyId) ? device.companyId : 'all',
+    currentUser: {
+      id: user?.id || '',
+      name: user?.name || '',
+      email: user?.email || '',
+      phone: user?.phone || '',
+      role: user?.role || '',
+      defaultCompanyId: user?.defaultCompanyId || 'all',
+      twoFactorEnabled: Boolean(user?.twoFactorEnabled),
+    },
   };
 }
+
+const isStored = (s: AppState) => s.companies.length > 0 && s.users.length > 0;
+
+function readDevice(): Device {
+  try {
+    const raw = localStorage.getItem(DEVICE_KEY);
+    if (raw) {
+      const d = JSON.parse(raw) as Device;
+      // Half-finished sign-up screens hold nothing worth resuming.
+      return { ...d, authScreen: d.authScreen === 'login' ? 'login' : 'app' };
+    }
+  } catch {
+    // no storage in this view
+  }
+  return { email: INITIAL_STATE.currentUser.email, companyId: 'all', authScreen: 'app' };
+}
+
+function readLocal(): Record<string, unknown[]> | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY);
+    if (!raw) return null;
+    return unpack(JSON.parse(raw) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+const unpack = (w: Record<string, unknown>): Record<string, unknown[]> => ({
+  ...(w as Record<string, unknown[]>),
+  settings: SETTINGS.map((k) => ({ ...(w[k] as object), id: k })),
+});
+
+/* ---------- Rules shared by several actions ---------- */
+
+const cleanAmount = (n: number) => (Number.isFinite(n) ? round2(n) : 0);
+const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+
+const codeFor = (s: AppState, date: string, offset = 0) => {
+  const prefix = `TXN-${date.slice(0, 4)}-`;
+  const next = nextCode(s.transactions.map((t) => t.txnCode), prefix, 4);
+  return offset ? `${prefix}${String(Number(next.slice(prefix.length)) + offset).padStart(4, '0')}` : next;
+};
+
+type NewTxn = Omit<Transaction, 'id' | 'txnCode' | 'updatedBy' | 'seq'>;
+function addTxns(s: AppState, items: NewTxn[]): AppState {
+  const base = seqNow();
+  const rows = items.map((t, i): Transaction => ({
+    ...t,
+    id: uid('txn'),
+    txnCode: codeFor(s, t.date, items.slice(0, i).filter((x) => x.date.slice(0, 4) === t.date.slice(0, 4)).length),
+    updatedBy: s.currentUser.name,
+    seq: base + i,
+  }));
+  return { ...s, transactions: [...rows, ...s.transactions] };
+}
+
+const audit = (s: AppState, module: string, action: string, details: string): AppState => ({
+  ...s,
+  auditLogs: [{ id: uid('aud'), at: new Date().toISOString(), actor: s.currentUser.name, module, action, details }, ...s.auditLogs].slice(0, AUDIT_CAP),
+});
+
+const notify = (s: AppState, n: Omit<NotificationItem, 'id' | 'at' | 'read'>, pref?: string): AppState => {
+  if (pref && s.notificationPreferences.find((p) => p.id === pref)?.web === false) return s;
+  return {
+    ...s,
+    notifications: [{ ...n, id: uid('notif'), at: new Date().toISOString(), read: false }, ...s.notifications].slice(0, NOTIFICATION_CAP),
+  };
+};
+
+const accountName = (s: AppState, id?: string) => s.accounts.find((a) => a.id === id)?.displayName || 'account';
+
+/** What an invoice still needs, in its own currency. */
+export const invoiceDue = (inv: Invoice) => Math.max(0, round2(inv.totalAmount - inv.paidAmount));
+
+/** Refuses a receipt that would settle more than the invoice is worth. */
+function overpays(s: AppState, invoiceId: string, t: Pick<Transaction, 'amount' | 'tdsAmount' | 'foreignAmount' | 'exchangeRate'>, ignoreTxnId?: string): string | null {
+  const inv = s.invoices.find((i) => i.id === invoiceId);
+  if (!inv) return 'That invoice no longer exists';
+  const already = s.transactions.filter((x) => x.type === 'Income' && x.invoiceId === invoiceId && x.id !== ignoreTxnId).reduce((n, x) => n + settledByTxn(inv, x), 0);
+  const due = round2(inv.totalAmount - already);
+  const settles = settledByTxn(inv, t as Transaction);
+  if (settles > due + 0.5) return `${inv.invoiceNo} has only ${formatMoney(Math.max(0, due), inv.currency)} left to receive. Record the extra as a separate receipt.`;
+  return null;
+}
+
+/** Undo the records that exist only because of these transactions. Returns a reason when that is not possible. */
+function removeTxns(s: AppState, ids: Set<string>): Result {
+  const gone = s.transactions.filter((t) => ids.has(t.id));
+  const left = s.transactions.filter((t) => !ids.has(t.id));
+  let next: AppState = { ...s, transactions: left };
+  for (const t of gone) {
+    if (t.facilityAction === 'create') {
+      const f = s.facilities.find((x) => x.id === t.facilityId);
+      if (f && left.some((x) => x.facilityId === f.id)) return `${t.txnCode} opened ${f.code}, which has other entries. Delete ${f.code} from Borrow & Lend instead.`;
+      next = { ...next, facilities: next.facilities.filter((x) => x.id !== t.facilityId) };
+    }
+    if (t.loanAction === 'disburse') {
+      const l = s.employeeLoans.find((x) => x.id === t.loanId);
+      if (l && left.some((x) => x.loanId === l.id)) return `${t.txnCode} opened ${l.code}, which has recoveries. Delete ${l.code} from Employee Loans instead.`;
+      next = { ...next, employeeLoans: next.employeeLoans.filter((x) => x.id !== t.loanId) };
+    }
+    if (t.type === 'Partner Withdraw') next = { ...next, withdrawals: next.withdrawals.filter((w) => w.id !== t.withdrawalId) };
+  }
+  return next;
+}
+
+/** Reminders worked out from the books right now. They disappear once the cause is fixed. */
+function liveAlerts(s: AppState): Array<Omit<NotificationItem, 'read'>> {
+  const today = todayISO();
+  const soon = (() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 7);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+  const out: Array<Omit<NotificationItem, 'read'>> = [];
+  const add = (id: string, category: NotificationItem['category'], title: string, targetPage: PageId, day: string) =>
+    out.push({ id: `live-${id}`, category, title, targetPage, at: new Date(`${day}T09:00:00`).toISOString() });
+  for (const i of s.invoices) {
+    if (i.status === 'Paid') continue;
+    const due = formatMoney(invoiceDue(i), i.currency);
+    if (i.dueDate < today) add(`inv-${i.id}`, 'Invoices & Payments', `${i.invoiceNo} (${i.client}) is overdue: ${due}.`, 'invoices', i.dueDate);
+    else if (i.dueDate <= soon) add(`inv-soon-${i.id}`, 'Invoices & Payments', `${i.invoiceNo} (${i.client}) is due by ${i.dueDate.split('-').reverse().join('/')}: ${due}.`, 'invoices', today);
+  }
+  const open = s.transactions.filter((t) => t.incomplete);
+  if (open.length) add(`incomplete-${open.length}`, 'Banking & Imports', `${open.length} imported ${open.length > 1 ? 'entries need' : 'entry needs'} a party and category.`, 'transactions', open[0].date);
+  for (const a of s.accounts) {
+    if (a.archived) continue;
+    if (a.type === 'Corporate Card' && a.creditLimit && a.balance >= a.creditLimit * 0.8)
+      add(`card-${a.id}`, 'Compliance', `${a.displayName} is ${Math.round((a.balance / a.creditLimit) * 100)}% used.`, 'banking', today);
+    if (a.type !== 'Corporate Card' && a.balance < 0) add(`neg-${a.id}`, 'Banking & Imports', `${a.displayName} is below zero: ${formatINR(a.balance)}.`, 'banking', today);
+  }
+  for (const f of s.facilities)
+    if (f.status === 'Active' && f.maturityDate <= soon) add(`fac-${f.id}`, 'Compliance', `${f.code} (${f.partyName}) ${f.maturityDate < today ? 'has passed its' : 'reaches'} maturity date.`, 'borrow-lend', today);
+  const waiting = s.withdrawals.filter((w) => w.status === 'Pending Approval').length;
+  if (waiting) add(`wd-${waiting}`, 'Compliance', `${waiting} withdrawal${waiting > 1 ? 's' : ''} waiting for approval.`, 'withdrawals', today);
+  return out;
+}
+
+const localState = (): AppState => {
+  const device = readDevice();
+  const stored = readLocal();
+  const s = stored && fromStored(stored, device);
+  return s && isStored(s) ? s : withDevice(INITIAL_STATE, device);
+};
 
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<AppState>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        return JSON.parse(raw) as AppState;
-      }
-    } catch {
-      // fallback to seed
-    }
-    return INITIAL_STATE;
-  });
-
-  const [lastSyncedAt, setLastSyncedAt] = useState<number>(() => Date.now());
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const [state, setView] = useState<AppState>(localState);
+  const ref = useRef(state);
+  const [phase, setPhase] = useState<Phase>(isHosted() ? 'connecting' : 'ready');
+  const [sync, setSync] = useState<Sync>(isHosted() ? 'saving' : 'local');
+  const [slowConnect, setSlowConnect] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => Date.now());
+  const [activePage, setPage] = useState<PageId>('dashboard');
   const [selectedTxnId, setSelectedTxnId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const skipNextBroadcastRef = useRef(false);
-  const channelRef = useRef<BroadcastChannel | null>(null);
+  const cloud = useRef<CloudStore | null>(null);
+  const localOnly = useRef(!isHosted());
+  const readOnly = useRef(false);
 
-  useEffect(() => {
-    if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(SYNC_CHANNEL);
-      channelRef.current = ch;
-      ch.onmessage = (event) => {
-        if (event.data && event.data.type === 'STATE_SYNC' && event.data.payload) {
-          skipNextBroadcastRef.current = true;
-          setState(event.data.payload as AppState);
-          setLastSyncedAt(Date.now());
-        }
-      };
-    }
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_KEY && e.newValue) {
-        try {
-          skipNextBroadcastRef.current = true;
-          setState(JSON.parse(e.newValue) as AppState);
-          setLastSyncedAt(Date.now());
-        } catch {
-          // ignore parse failures
-        }
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      channelRef.current?.close();
-    };
+  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'success') => {
+    const id = uid('toast');
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), tone === 'error' || tone === 'warning' ? 7000 : 4200);
+  }, []);
+  const dismissToast = (id: string) => setToasts((prev) => prev.filter((t) => t.id !== id));
+
+  const show = useCallback((s: AppState) => {
+    ref.current = s;
+    setView(s);
   }, []);
 
-  useEffect(() => {
+  const saveLocal = (s: AppState) => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(LOCAL_KEY, JSON.stringify(toWorkspace(s)));
       setLastSyncedAt(Date.now());
-      if (skipNextBroadcastRef.current) {
-        skipNextBroadcastRef.current = false;
-      } else {
-        channelRef.current?.postMessage({ type: 'STATE_SYNC', payload: state });
-      }
     } catch {
-      // ignore quota errors
+      pushToast('This browser could not save the change', 'error');
     }
-  }, [state]);
-
-  const pushToast = (text: string, tone: ToastMessage['tone'] = 'success') => {
-    const id = uid('toast');
-    setToasts((prev) => [...prev, { id, text, tone }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
   };
 
-  const dismissToast = (id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+  const setDevice = useCallback(
+    (patch: Partial<Device>) => {
+      const s = ref.current;
+      const device: Device = { email: s.currentUser.email, companyId: s.selectedCompanyId, authScreen: s.authScreen, ...patch };
+      try {
+        localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
+      } catch {
+        // kept for this visit only
+      }
+      show(withDevice(s, device));
+    },
+    [show]
+  );
+
+  /* ---------- Connection ---------- */
+  useEffect(() => {
+    if (!isHosted()) {
+      // Local mode: keep other tabs of this browser in step.
+      const onStorage = (e: StorageEvent) => {
+        if (e.key !== LOCAL_KEY || !e.newValue) return;
+        const s = ref.current;
+        const next = fromStored(unpack(JSON.parse(e.newValue)), { email: s.currentUser.email, companyId: s.selectedCompanyId, authScreen: s.authScreen });
+        show(next);
+        setLastSyncedAt(Date.now());
+      };
+      window.addEventListener('storage', onStorage);
+      return () => window.removeEventListener('storage', onStorage);
+    }
+    let live = true;
+    const timer = window.setTimeout(() => live && setSlowConnect(true), 10000);
+    void (async () => {
+      const db = await openDb();
+      if (!live || localOnly.current) return;
+      if (!db) {
+        setSlowConnect(true);
+        return;
+      }
+      readOnly.current = !(await canWrite());
+      if (!live || localOnly.current) return;
+      const store = new CloudStore(db, {
+        onData: (data) => {
+          const s = ref.current;
+          const device = { ...readDevice(), authScreen: s.authScreen };
+          show(fromStored(data, device));
+          setLastSyncedAt(Date.now());
+          setPhase(isStored(ref.current) ? 'ready' : 'empty');
+        },
+        onReady: () => {
+          window.clearTimeout(timer);
+          setSlowConnect(false);
+          setSync(readOnly.current ? 'readonly' : 'saved');
+        },
+        onSync: (x) => {
+          setSync(readOnly.current ? 'readonly' : x);
+          if (x === 'saved') setLastSyncedAt(Date.now());
+        },
+        onRefused: () => pushToast('One change was not accepted and has been undone', 'error'),
+        onLost: () => setSync('offline'),
+      });
+      cloud.current = store;
+      store.start();
+    })();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      cloud.current?.stop();
+      cloud.current = null;
+    };
+  }, [pushToast, show]);
+
+  const useThisDeviceOnly = () => {
+    localOnly.current = true;
+    cloud.current?.stop();
+    cloud.current = null;
+    show(localState());
+    setSync('local');
+    setPhase('ready');
   };
 
-  const makeAudit = (actor: string, module: string, action: string, details: string): AuditLogEntry => ({
-    id: uid('aud'),
-    timestamp: nowTimestamp(),
-    actor,
-    module,
-    action,
-    details,
-  });
-
-  const setAuthScreen = (authScreen: AuthScreen) => {
-    setState((prev) => ({ ...prev, authScreen }));
+  /* ---------- Every change goes through here ---------- */
+  const store = (next: AppState) => {
+    const prev = ref.current;
+    show(next);
+    if (localOnly.current) saveLocal(next);
+    else cloud.current?.push(diff(prev, next));
   };
 
-  const setSelectedCompanyId = (selectedCompanyId: string) => {
-    setState((prev) => ({ ...prev, selectedCompanyId }));
+  const can = useCallback((key: PermissionKey) => {
+    const s = ref.current;
+    return Boolean(s.roles.find((r) => r.name === s.currentUser.role)?.permissions[key]);
+  }, []);
+
+  /** Runs a rule. A returned sentence means "refused, and here is why": nothing changes and the form stays open. */
+  const change = (area: PermissionKey | null, fn: (s: AppState) => Result, done?: string | ((s: AppState) => string), tone?: ToastMessage['tone']): boolean => {
+    if (readOnly.current) {
+      pushToast('You can view this workspace but not change it', 'error');
+      return false;
+    }
+    if (!localOnly.current && !cloud.current) {
+      pushToast('Still connecting. Please try again in a moment.', 'warning');
+      return false;
+    }
+    if (area && !can(area)) {
+      pushToast(`Your role (${ref.current.currentUser.role}) can not change ${AREA_LABEL[area]}`, 'error');
+      return false;
+    }
+    const out = fn(ref.current);
+    if (typeof out === 'string') {
+      pushToast(out, 'error');
+      return false;
+    }
+    if (out === ref.current) return true;
+    const s = out;
+    const next = withDevice(derive(s), { email: s.currentUser.email, companyId: s.selectedCompanyId, authScreen: s.authScreen });
+    store(next);
+    if (done) pushToast(typeof done === 'string' ? done : done(next), tone);
+    return true;
   };
 
+  /* ---------- Workspace & sign-in ---------- */
+  const setActivePage = (page: PageId) => {
+    setPage(page);
+    window.scrollTo(0, 0);
+  };
   const signInUser = (email: string) => {
-    setState((prev) => {
-      const matched = prev.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
-      return {
-        ...prev,
-        currentUser: {
-          ...prev.currentUser,
-          email,
-          name: matched?.name || prev.currentUser.name,
-          role: matched?.role || prev.currentUser.role,
-        },
-        authScreen: 'login-2fa',
-      };
-    });
+    const user = ref.current.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+    if (!user) {
+      pushToast('No one in this workspace uses that email', 'error');
+      return false;
+    }
+    setDevice({ email: user.email, companyId: user.companyScope !== 'all' ? user.companyScope : user.defaultCompanyId || 'all', authScreen: 'login-2fa' });
+    return true;
   };
 
-  const signUpUser = (name: string, email: string, phone: string) => {
-    setState((prev) => ({
-      ...prev,
-      currentUser: {
-        ...prev.currentUser,
-        name: name.trim() || 'Arjun Mehta',
-        email: email.trim(),
-        phone: phone.trim(),
-        role: 'Founder • Admin',
-      },
-      authScreen: 'signup-verify',
-    }));
-  };
-
-  const completeOnboardingOrg = (company: Omit<Company, 'id'>, orgName: string) => {
-    setState((prev) => {
-      const newCompId = prev.companies[0]?.id || 'comp-1';
-      const updatedCompanies =
-        prev.companies.length > 0
-          ? [{ ...company, id: newCompId }, ...prev.companies.slice(1)]
-          : [{ ...company, id: newCompId }];
-      return {
-        ...prev,
-        companies: updatedCompanies,
-        organization: {
-          ...prev.organization,
-          orgName: orgName || prev.organization.orgName,
-          setupOrgDone: true,
-          setupTaxDone: Boolean(company.gstin),
-          showPrereqBanner: false,
-        },
-        authScreen: 'onboarding-fy',
-      };
-    });
-  };
-
-  const completeOnboardingFy = (
-    fy: string,
-    booksFrom: string,
-    currency: 'INR' | 'USD',
-    numbering: 'indian' | 'international'
-  ) => {
-    setState((prev) => ({
-      ...prev,
-      organization: {
-        ...prev.organization,
-        financialYearCycle: fy,
-        booksBeginningFrom: booksFrom,
-        primaryCurrency: currency,
-        numberingFormat: numbering,
-        setupFyDone: true,
-      },
-      authScreen: 'onboarding-complete',
-    }));
-  };
-
-  const finishOnboarding = () => {
-    setState((prev) => ({ ...prev, authScreen: 'app' }));
+  const replaceWorkspace = (s: AppState) => {
+    const next = withDevice(derive(s), { email: s.currentUser.email, companyId: 'all', authScreen: 'app' });
+    store(next);
+    setDevice({ email: s.currentUser.email, companyId: 'all', authScreen: 'app' });
+    setPhase('ready');
+    setSelectedTxnId(null);
     setActivePage('dashboard');
   };
+  const mayReplace = () => {
+    if (readOnly.current || (!localOnly.current && !cloud.current)) {
+      pushToast('This workspace can not be changed from here', 'error');
+      return false;
+    }
+    if (isStored(ref.current) && !can('settings')) {
+      pushToast('Only someone with settings access can replace the workspace', 'error');
+      return false;
+    }
+    return true;
+  };
 
-  const startFreshWorkspace = () => {
-    setState((prev) => ({
-      ...prev,
-      authScreen: 'onboarding-welcome',
+  const createWorkspace: FinanceContextValue['createWorkspace'] = (w) => {
+    if (!mayReplace()) return false;
+    const email = w.user.email.trim().toLowerCase();
+    const s: AppState = {
+      ...INITIAL_STATE,
+      currentUser: { ...INITIAL_STATE.currentUser, email },
+      organization: {
+        ...EMPTY_ORG,
+        orgName: w.orgName.trim(),
+        financialYearCycle: w.financialYearCycle,
+        booksBeginningFrom: w.booksFrom,
+        numberingFormat: w.numbering,
+        setupOrgDone: true,
+        setupFyDone: true,
+        setupTaxDone: Boolean(w.company.gstin),
+        showPrereqBanner: true,
+      },
+      companies: [{ ...w.company, id: uid('comp'), seq: 1 }],
+      users: [{ id: uid('usr'), name: w.user.name.trim(), email, phone: w.user.phone.trim(), role: DEFAULT_ROLES[0].name, companyScope: 'all', status: 'Active', twoFactorEnabled: false, seq: 1 }],
+      roles: DEFAULT_ROLES,
+      notificationPreferences: DEFAULT_PREFS,
+      invoiceSettings: { prefix: `INV-${todayISO().slice(0, 4)}-`, nextSequence: 1001, defaultPaymentTermsDays: 15 },
+      tags: INITIAL_STATE.tags,
       accounts: [],
       transactions: [],
       invoices: [],
       facilities: [],
       employeeLoans: [],
+      partners: [],
       withdrawals: [],
-      organization: {
-        ...prev.organization,
-        setupOrgDone: false,
-        setupFyDone: false,
-        setupTaxDone: false,
-        showPrereqBanner: true,
-      },
-    }));
+      folders: [],
+      notifications: [],
+      auditLogs: [{ id: uid('aud'), at: new Date().toISOString(), actor: w.user.name.trim(), module: 'Workspace', action: 'Workspace created', details: `${w.orgName.trim()} set up with ${w.company.legalName}.` }],
+    };
+    replaceWorkspace(s);
+    pushToast('Your workspace is ready');
+    return true;
   };
 
-  const resetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    setState(INITIAL_STATE);
-    setActivePage('dashboard');
-    setSelectedTxnId(null);
-    pushToast('Demo workspace restored to initial state', 'info');
+  const loadSampleData = () => {
+    if (!mayReplace()) return false;
+    replaceWorkspace(INITIAL_STATE);
+    pushToast('Sample data loaded', 'info');
+    return true;
   };
 
-  const updateCurrentUser = (patch: Partial<AppState['currentUser']>) => {
-    setState((prev) => ({
-      ...prev,
-      currentUser: { ...prev.currentUser, ...patch },
-      auditLogs: [makeAudit(prev.currentUser.name, 'Profile', 'Updated Profile', 'Updated account preferences or security settings.'), ...prev.auditLogs],
-    }));
-    pushToast('Profile settings saved');
-  };
+  const updateCurrentUser: FinanceContextValue['updateCurrentUser'] = (patch) =>
+    change(null, (s) => {
+      const email = patch.email?.trim().toLowerCase() || s.currentUser.email;
+      if (patch.name !== undefined && !patch.name.trim()) return 'Name can not be empty';
+      if (s.users.some((u) => u.email.toLowerCase() === email && u.id !== s.currentUser.id)) return 'Another person already uses that email';
+      return audit(
+        {
+          ...s,
+          currentUser: { ...s.currentUser, email },
+          users: s.users.map((u) => (u.id === s.currentUser.id ? { ...u, ...patch, email } : u)),
+        },
+        'Profile',
+        'Profile updated',
+        'Updated own profile.'
+      );
+    }, 'Profile saved') && (setDevice({ email: patch.email?.trim().toLowerCase() || ref.current.currentUser.email }), true);
 
-  const addExpenses = (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => {
-    const validCount = rows.filter((r) => r.amount > 0 && r.party.trim()).length;
-    if (validCount === 0) {
-      pushToast('Please enter a vendor name and valid amount', 'warning');
-      return;
-    }
-    setState((prev) => {
-      const validRows = rows.filter((r) => r.amount > 0 && r.party.trim());
-      if (validRows.length === 0) return prev;
-      let totalSpent = 0;
-      const newTxns: Transaction[] = validRows.map((r, idx) => {
-        totalSpent += r.amount;
-        const gstAmount = r.gstInclusive ? Math.round((r.amount * r.gstRate) / (100 + r.gstRate)) : 0;
-        return {
-          id: uid('txn'),
-          txnCode: nextTxnCode(prev.transactions, idx),
-          date: r.date,
-          companyId,
-          type: 'Expense',
-          party: r.party.trim(),
-          folderId: r.folderId || undefined,
-          remarks: r.remarks.trim() || `Expense paid to ${r.party.trim()}`,
-          accountId,
-          amount: r.amount,
-          gstInclusive: r.gstInclusive,
-          gstRate: r.gstInclusive ? r.gstRate : 0,
-          gstAmount,
-          utr: `EXP${Date.now().toString().slice(-6)}${idx}`,
-          updatedBy: prev.currentUser.name,
-          attachmentName: r.attachmentName,
-        };
-      });
-
-      const accounts = adjustAccountBalance(prev.accounts, accountId, totalSpent, 'out');
-      const updatedAcc = accounts.find((a) => a.id === accountId);
-      const notifications =
-        updatedAcc && updatedAcc.type !== 'Corporate Card' && updatedAcc.balance < 25000
-          ? [
-              {
-                id: uid('notif'),
-                category: 'Banking & Imports' as const,
-                title: `Low balance alert: ${updatedAcc.displayName} is now at ${formatINR(updatedAcc.balance)}.`,
-                timeAgo: 'Just now',
-                read: false,
-                targetPage: 'banking' as const,
-              },
-              ...prev.notifications,
-            ]
-          : updatedAcc && updatedAcc.type === 'Corporate Card' && updatedAcc.creditLimit && updatedAcc.balance >= updatedAcc.creditLimit * 0.8
-          ? [
-              {
-                id: uid('notif'),
-                category: 'Compliance' as const,
-                title: `Card limit alert: ${updatedAcc.displayName} is ${Math.round((updatedAcc.balance / updatedAcc.creditLimit) * 100)}% utilized.`,
-                timeAgo: 'Just now',
-                read: false,
-                targetPage: 'banking' as const,
-              },
-              ...prev.notifications,
-            ]
-          : prev.notifications;
-
-      return {
-        ...prev,
-        accounts,
-        notifications,
-        transactions: [...newTxns, ...prev.transactions],
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Transactions',
-            'Expense Batch Saved',
-            `Recorded ${newTxns.length} expense entr${newTxns.length > 1 ? 'ies' : 'y'} totaling ${formatINR(totalSpent)}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Recorded ${validCount} expense entr${validCount > 1 ? 'ies' : 'y'}`);
-  };
-
-  const addIncome: FinanceContextValue['addIncome'] = (input) => {
-    const rate = input.currency === 'USD' ? input.exchangeRate || 85 : 1;
-    const baseInr = Math.round(input.receivedAmount * rate);
-    const tds = input.tdsWithheld || 0;
-
-    setState((prev) => {
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.date,
-        companyId: input.companyId,
-        type: 'Income',
-        party: input.client.trim(),
-        folderId: input.folderId || undefined,
-        remarks: input.remarks.trim() || (input.invoiceId ? `Payment against ${input.invoiceId}` : `Receipt from ${input.client}`),
-        accountId: input.accountId,
-        amount: baseInr,
-        currency: input.currency,
-        foreignAmount: input.currency === 'USD' ? input.receivedAmount : undefined,
-        exchangeRate: input.currency === 'USD' ? rate : undefined,
-        tdsAmount: tds,
-        gstAmount: Math.round((baseInr * 18) / 118),
-        gstInclusive: true,
-        gstRate: 18,
-        utr: input.utr,
-        invoiceId: input.invoiceId || undefined,
-        updatedBy: prev.currentUser.name,
-        attachmentName: input.attachmentName,
-      };
-
-      const accounts = adjustAccountBalance(prev.accounts, input.accountId, baseInr, 'in');
-
-      const invoices = input.invoiceId
-        ? prev.invoices.map((inv) => {
-            if (inv.id !== input.invoiceId) return inv;
-            const settledDelta = inv.currency === 'USD' ? input.receivedAmount : baseInr + tds;
-            const newPaid = Math.min(inv.totalAmount, inv.paidAmount + settledDelta);
-            const status = newPaid >= inv.totalAmount ? 'Paid' : newPaid > 0 ? 'Partially Paid' : inv.status;
-            return { ...inv, paidAmount: newPaid, status };
-          })
-        : prev.invoices;
-
-      return {
-        ...prev,
-        accounts,
-        invoices,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Transactions', 'Income Recorded', `Credited ${formatINR(baseInr)} from ${input.client}.`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Income of ${formatINR(baseInr)} recorded`);
-  };
-
-  const addTransfer: FinanceContextValue['addTransfer'] = (input) => {
-    if (input.fromAccountId === input.toAccountId || input.amount <= 0) return;
-    setState((prev) => {
-      const fromAcc = prev.accounts.find((a) => a.id === input.fromAccountId);
-      const toAcc = prev.accounts.find((a) => a.id === input.toAccountId);
-      let accounts = adjustAccountBalance(prev.accounts, input.fromAccountId, input.amount, 'out');
-      accounts = adjustAccountBalance(accounts, input.toAccountId, input.amount, 'in');
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.date,
-        companyId: input.companyId,
-        type: 'Transfer',
-        party: `Internal Transfer — ${fromAcc?.displayName || 'Source'} → ${toAcc?.displayName || 'Dest'}`,
-        remarks: input.remarks || `${input.transferMode} internal fund transfer`,
-        accountId: input.fromAccountId,
-        toAccountId: input.toAccountId,
-        amount: input.amount,
-        transferMode: input.transferMode,
-        utr: input.utr,
-        updatedBy: prev.currentUser.name,
-      };
-      return {
-        ...prev,
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Banking',
-            'Funds Transferred',
-            `Transferred ${formatINR(input.amount)} from ${fromAcc?.displayName} to ${toAcc?.displayName}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Transferred ${formatINR(input.amount)} between accounts`);
-  };
-
-  const completeTransaction = (txnId: string, party: string, type: TransactionType, folderId?: string) => {
-    setState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.map((t) =>
-        t.id === txnId ? { ...t, party, type, folderId: folderId || t.folderId, incomplete: false, updatedBy: prev.currentUser.name } : t
-      ),
-      auditLogs: [
-        makeAudit(prev.currentUser.name, 'Transactions', 'Categorized Entry', `Completed bank feed entry for ${party} (${type}).`),
-        ...prev.auditLogs,
-      ],
-    }));
-    pushToast('Incomplete transaction categorized');
-  };
-
-  const updateTransaction: FinanceContextValue['updateTransaction'] = (txnId, patch) => {
-    setState((prev) => {
-      const target = prev.transactions.find((t) => t.id === txnId);
-      if (!target) return prev;
-      let accounts = prev.accounts;
-      if (target.type === 'Income') {
-        accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'out');
-        accounts = adjustAccountBalance(accounts, patch.accountId, patch.amount, 'in');
-      } else if (target.type === 'Expense') {
-        accounts = adjustAccountBalance(accounts, target.accountId, target.amount, 'in');
-        accounts = adjustAccountBalance(accounts, patch.accountId, patch.amount, 'out');
+  /* ---------- Transactions ---------- */
+  const addExpenses: FinanceContextValue['addExpenses'] = (companyId, accountId, rows) =>
+    change('transactions', (s) => {
+      if (!s.accounts.some((a) => a.id === accountId)) return 'Choose the account this was paid from';
+      const used = rows.filter((r) => r.amount || r.party.trim());
+      if (!used.length) return 'Enter a vendor and an amount';
+      for (const [i, r] of used.entries()) {
+        if (!r.party.trim()) return `Row ${i + 1}: enter the vendor`;
+        if (!(r.amount > 0)) return `Row ${i + 1}: enter an amount above zero`;
+        if (!isDate(r.date)) return `Row ${i + 1}: enter a date`;
+        if ((r.tdsAmount || 0) >= r.amount) return `Row ${i + 1}: TDS must be less than the amount`;
       }
-      const gstAmount = patch.gstInclusive ? Math.round((patch.amount * patch.gstRate) / (100 + patch.gstRate)) : 0;
-      return {
-        ...prev,
-        accounts,
-        transactions: prev.transactions.map((t) =>
-          t.id === txnId
-            ? {
-                ...t,
-                date: patch.date,
-                party: patch.party.trim(),
-                folderId: patch.folderId || undefined,
-                remarks: patch.remarks,
-                accountId: patch.accountId,
-                amount: patch.amount,
-                gstInclusive: patch.gstInclusive,
-                gstRate: patch.gstInclusive ? patch.gstRate : 0,
-                gstAmount,
-                tdsAmount: patch.tdsAmount,
-                utr: patch.utr,
-                attachmentName: patch.attachmentName,
-                incomplete: false,
-                updatedBy: prev.currentUser.name,
-              }
-            : t
-        ),
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Transactions',
-            'Updated Entry',
-            `Edited ${target.txnCode} (${patch.party}) to ${formatINR(patch.amount)}.`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast('Transaction updated & balances reconciled');
+      const next = addTxns(
+        s,
+        used.map((r, i) => {
+          const tds = cleanAmount(r.tdsAmount || 0);
+          return {
+            date: r.date,
+            companyId,
+            type: 'Expense',
+            party: r.party.trim(),
+            folderId: r.folderId || undefined,
+            remarks: r.remarks.trim() || `Paid to ${r.party.trim()}`,
+            accountId,
+            amount: cleanAmount(r.amount - tds),
+            gstInclusive: r.gstInclusive,
+            gstRate: r.gstInclusive ? r.gstRate : 0,
+            gstAmount: r.gstInclusive ? gstInside(r.amount, r.gstRate) : 0,
+            tdsAmount: tds || undefined,
+            utr: r.utr?.trim() || `EXP${String(Date.now()).slice(-6)}${i}`,
+            attachmentName: r.attachmentName,
+            attachmentId: r.attachmentId,
+          };
+        })
+      );
+      const total = used.reduce((n, r) => n + r.amount, 0);
+      return audit(next, 'Transactions', used.length > 1 ? 'Expenses added' : 'Expense added', `${used.length > 1 ? `${used.length} entries` : used[0].party.trim()} totalling ${formatINR(total)} from ${accountName(s, accountId)}.`);
+    }, `${rows.filter((r) => r.amount > 0).length > 1 ? 'Expenses' : 'Expense'} saved`);
+
+  const incomeTxn = (s: AppState, input: IncomeInput): NewTxn | string => {
+    const inv = input.invoiceId ? s.invoices.find((i) => i.id === input.invoiceId) : undefined;
+    if (!s.accounts.some((a) => a.id === input.accountId)) return 'Choose the account the money came into';
+    if (!input.client.trim()) return 'Enter who paid';
+    if (!isDate(input.date)) return 'Enter a date';
+    if (!(input.receivedAmount > 0)) return 'Enter an amount above zero';
+    if (inv && inv.currency !== input.currency) return `${inv.invoiceNo} is in ${inv.currency}. Choose the same currency.`;
+    const usd = input.currency === 'USD';
+    const rate = usd ? input.exchangeRate || 0 : 1;
+    if (usd && !(rate > 0)) return 'Enter the exchange rate';
+    const tds = usd ? 0 : cleanAmount(input.tdsWithheld || 0);
+    if (tds < 0) return 'TDS can not be negative';
+    const amount = cleanAmount(input.receivedAmount * rate);
+    const gross = amount + tds;
+    const gstRate = usd ? 0 : inv ? (inv.gstEnabled ? inv.gstRate : 0) : input.gstRate ?? 18;
+    const t: NewTxn = {
+      date: input.date,
+      companyId: inv?.companyId || input.companyId,
+      type: 'Income',
+      party: input.client.trim(),
+      folderId: input.folderId || undefined,
+      remarks: input.remarks.trim() || (inv ? `Payment against ${inv.invoiceNo}` : `Received from ${input.client.trim()}`),
+      accountId: input.accountId,
+      amount,
+      currency: input.currency,
+      foreignAmount: usd ? cleanAmount(input.receivedAmount) : undefined,
+      exchangeRate: usd ? rate : undefined,
+      tdsAmount: tds || undefined,
+      gstInclusive: gstRate > 0,
+      gstRate,
+      gstAmount: gstInside(gross, gstRate),
+      utr: input.utr.trim(),
+      invoiceId: inv?.id,
+      attachmentName: input.attachmentName,
+      attachmentId: input.attachmentId,
+    };
+    return (inv && overpays(s, inv.id, t)) || t;
   };
 
-  const deleteTransaction = (txnId: string) => {
-    setState((prev) => {
-      const target = prev.transactions.find((t) => t.id === txnId);
-      if (!target) return prev;
-      const reverted = reverseSingleTransaction(prev, target);
-      return {
-        ...reverted,
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Transactions',
-            'Deleted & Reversed Entry',
-            `Removed ${target.txnCode} (${target.party || target.remarks}) and reversed balance impact.`
-          ),
-          ...reverted.auditLogs,
-        ],
-      };
-    });
-    setSelectedTxnId(null);
-    pushToast('Transaction deleted & balance reversed', 'info');
-  };
+  const addIncome = (input: IncomeInput) =>
+    change('transactions', (s) => {
+      const t = incomeTxn(s, input);
+      if (typeof t === 'string') return t;
+      return audit(addTxns(s, [t]), 'Transactions', 'Income added', `${formatINR(t.amount)} from ${t.party} into ${accountName(s, t.accountId)}.`);
+    }, 'Income saved');
 
-  const bulkDeleteTransactions = (txnIds: string[]) => {
-    if (txnIds.length === 0) return;
-    setState((prev) => {
-      let next = prev;
-      let count = 0;
-      for (const id of txnIds) {
-        const target = next.transactions.find((t) => t.id === id);
-        if (target) {
-          next = reverseSingleTransaction(next, target);
-          count += 1;
+  const addTransfer: FinanceContextValue['addTransfer'] = (i) =>
+    change('transactions', (s) => {
+      if (!i.fromAccountId || !i.toAccountId) return 'Choose both accounts';
+      if (i.fromAccountId === i.toAccountId) return 'Choose two different accounts';
+      if (!(i.amount > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.date)) return 'Enter a date';
+      const from = s.accounts.find((a) => a.id === i.fromAccountId);
+      const to = s.accounts.find((a) => a.id === i.toAccountId);
+      if (!from || !to) return 'That account no longer exists';
+      const next = addTxns(s, [
+        {
+          date: i.date,
+          companyId: from.companyId,
+          type: 'Transfer',
+          party: `${from.displayName} → ${to.displayName}`,
+          remarks: i.remarks.trim() || (to.type === 'Corporate Card' ? 'Card bill payment' : 'Transfer between own accounts'),
+          accountId: from.id,
+          toAccountId: to.id,
+          amount: cleanAmount(i.amount),
+          transferMode: i.transferMode,
+          utr: i.utr.trim(),
+        },
+      ]);
+      return audit(next, 'Banking', 'Funds transferred', `${formatINR(i.amount)} from ${from.displayName} to ${to.displayName}.`);
+    }, `Transferred ${formatINR(i.amount)}`);
+
+  const completeTransaction: FinanceContextValue['completeTransaction'] = (id, party, type, folderId, gstRate = 0) =>
+    change('transactions', (s) => {
+      const t = s.transactions.find((x) => x.id === id);
+      if (!t) return 'That entry no longer exists';
+      if (!party.trim()) return 'Enter the party name';
+      return audit(
+        {
+          ...s,
+          transactions: s.transactions.map((x) =>
+            x.id === id
+              ? { ...x, party: party.trim(), type, folderId: folderId || undefined, incomplete: false, gstInclusive: gstRate > 0, gstRate, gstAmount: gstInside(grossOf(x), gstRate), updatedBy: s.currentUser.name }
+              : x
+          ),
+        },
+        'Transactions',
+        'Entry completed',
+        `${t.txnCode} set to ${type}, ${party.trim()}.`
+      );
+    }, 'Entry completed');
+
+  const updateTransaction: FinanceContextValue['updateTransaction'] = (id, p) =>
+    change('transactions', (s) => {
+      const t = s.transactions.find((x) => x.id === id);
+      if (!t) return 'That entry no longer exists';
+      if (!isDate(p.date)) return 'Enter a date';
+      if (!(p.amount > 0)) return 'Enter an amount above zero';
+      if (!p.party.trim()) return 'Enter the party name';
+      const plain = t.type === 'Income' || t.type === 'Expense';
+      const twoLegs = t.type === 'Transfer' || t.type === 'Inter-Company';
+      const toAccountId = twoLegs ? p.toAccountId || t.toAccountId : undefined;
+      if (twoLegs && toAccountId === p.accountId) return 'Choose two different accounts';
+      const tds = plain ? cleanAmount(p.tdsAmount) : 0;
+      if (tds < 0) return 'TDS can not be negative';
+      const amount = cleanAmount(p.amount);
+      const next: Transaction = {
+        ...t,
+        date: p.date,
+        party: p.party.trim(),
+        folderId: p.folderId || undefined,
+        remarks: p.remarks.trim(),
+        accountId: p.accountId,
+        toAccountId,
+        amount,
+        utr: p.utr.trim(),
+        attachmentName: p.attachmentName,
+        attachmentId: p.attachmentId,
+        incomplete: false,
+        updatedBy: s.currentUser.name,
+        ...(plain
+          ? { gstInclusive: p.gstInclusive, gstRate: p.gstInclusive ? p.gstRate : 0, gstAmount: p.gstInclusive ? gstInside(amount + tds, p.gstRate) : 0, tdsAmount: tds || undefined }
+          : {}),
+        ...(t.currency === 'USD' && t.exchangeRate ? { foreignAmount: round2(amount / t.exchangeRate) } : {}),
+      };
+      if (t.invoiceId) {
+        const over = overpays(s, t.invoiceId, next, t.id);
+        if (over) return over;
+      }
+      const f = s.facilities.find((x) => x.id === t.facilityId);
+      let facilities = s.facilities;
+      if (f) {
+        if (t.facilityAction === 'create') {
+          const principal = round2(f.principalAmount - t.amount + amount);
+          if (principal < f.settledAmount) return `${f.code} already has ${formatINR(f.settledAmount)} settled`;
+          facilities = facilities.map((x) => (x.id === f.id ? { ...x, principalAmount: principal } : x));
+        } else {
+          if (amount <= (t.interestComponent || 0)) return `Amount must be more than the interest part (${formatINR(t.interestComponent || 0)})`;
+          if (f.settledAmount - t.amount + amount > f.principalAmount + 0.5) return `${f.code} does not have that much principal left`;
         }
       }
-      if (count === 0) return prev;
-      return {
-        ...next,
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Transactions',
-            'Bulk Deleted & Reversed',
-            `Removed ${count} transaction(s) and reversed linked balances.`
-          ),
-          ...next.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Deleted ${txnIds.length} transaction(s) & reversed balances`, 'info');
+      const l = s.employeeLoans.find((x) => x.id === t.loanId);
+      let employeeLoans = s.employeeLoans;
+      if (l) {
+        if (t.loanAction === 'disburse') {
+          if (amount < l.recoveredAmount) return `${l.code} already has ${formatINR(l.recoveredAmount)} recovered`;
+          employeeLoans = employeeLoans.map((x) => (x.id === l.id ? { ...x, principalAmount: amount, disbursementDate: p.date, disbursementAccountId: p.accountId } : x));
+        } else if (l.recoveredAmount - t.amount + amount > l.principalAmount + 0.5) return `${l.code} does not have that much left to recover`;
+      }
+      return audit(
+        {
+          ...s,
+          facilities,
+          employeeLoans,
+          withdrawals: s.withdrawals.map((w) => (w.id === t.withdrawalId ? { ...w, date: p.date, amount, accountId: p.accountId, utr: p.utr.trim(), remarks: p.remarks.trim() } : w)),
+          transactions: s.transactions.map((x) => (x.id === id ? next : x)),
+        },
+        'Transactions',
+        'Entry edited',
+        `${t.txnCode}: ${formatINR(t.amount)} → ${formatINR(amount)}, ${accountName(s, p.accountId)}.`
+      );
+    }, 'Changes saved');
+
+  const deleteTransactions = (ids: string[]) => {
+    const ok = change('transactions', (s) => {
+      const set = new Set(ids);
+      const next = removeTxns(s, set);
+      if (typeof next === 'string') return next;
+      const gone = s.transactions.filter((t) => set.has(t.id));
+      return audit(next, 'Transactions', gone.length > 1 ? 'Entries deleted' : 'Entry deleted', gone.map((t) => `${t.txnCode} ${t.party || t.remarks} ${formatINR(t.amount)}`).slice(0, 8).join('; ') + (gone.length > 8 ? ` and ${gone.length - 8} more` : ''));
+    }, ids.length > 1 ? `${ids.length} entries deleted and balances updated` : 'Entry deleted and balance updated', 'info');
+    if (ok) setSelectedTxnId(null);
+    return ok;
   };
 
-  const importStatementRows: FinanceContextValue['importStatementRows'] = (companyId, accountId, rows) => {
-    setState((prev) => {
-      let accounts = prev.accounts;
-      const imported: Transaction[] = rows.map((r, i) => {
-        accounts = adjustAccountBalance(accounts, accountId, r.amount, r.type === 'Income' ? 'in' : 'out');
-        return {
-          id: uid('txn'),
-          txnCode: nextTxnCode(prev.transactions, i),
+  const importStatementRows: FinanceContextValue['importStatementRows'] = (companyId, accountId, rows) =>
+    change('transactions', (s) => {
+      const acc = s.accounts.find((a) => a.id === accountId);
+      if (!acc) return 'Choose the account this statement belongs to';
+      if (!rows.length) return 'Select at least one row to import';
+      const next = addTxns(
+        s,
+        // Oldest first so codes follow the calendar.
+        [...rows].sort((a, b) => a.date.localeCompare(b.date)).map((r) => ({
           date: r.date,
-          companyId,
+          companyId: acc.companyId || companyId,
           type: r.type,
-          party: r.party,
-          folderId: r.folderId,
+          party: r.party.trim(),
+          folderId: r.folderId || undefined,
           remarks: r.narration,
           accountId,
           amount: r.amount,
           utr: r.utr,
-          incomplete: r.incomplete,
-          updatedBy: 'Statement Import',
-        };
-      });
-      return {
-        ...prev,
-        accounts,
-        transactions: [...imported, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Transactions', 'Statement Imported', `Imported ${imported.length} rows from bank statement.`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Imported ${rows.length} bank statement transactions`);
-  };
-
-  const createInvoice = (inv: Omit<Invoice, 'id' | 'paidAmount' | 'status'>) => {
-    setState((prev) => ({
-      ...prev,
-      invoices: [{ ...inv, id: uid('inv'), paidAmount: 0, status: 'Pending' }, ...prev.invoices],
-      invoiceSettings: {
-        ...prev.invoiceSettings,
-        nextSequence: prev.invoiceSettings.nextSequence + 1,
-      },
-      auditLogs: [
-        makeAudit(prev.currentUser.name, 'Invoice', 'Invoice Created', `Generated ${inv.invoiceNo} for ${inv.client}.`),
-        ...prev.auditLogs,
-      ],
-    }));
-    pushToast(`Invoice ${inv.invoiceNo} created`);
-  };
-
-  const recordInvoicePayment: FinanceContextValue['recordInvoicePayment'] = (input) => {
-    setState((prev) => {
-      const target = prev.invoices.find((i) => i.id === input.invoiceId);
-      if (!target) return prev;
-      const rate = target.currency === 'USD' ? input.exchangeRate || 85 : 1;
-      const inrReceived = Math.round(input.receivedAmount * rate);
-      const tds = input.tdsWithheld || 0;
-      const settledDelta = target.currency === 'USD' ? input.receivedAmount : input.receivedAmount + tds;
-
-      const invoices = prev.invoices.map((inv) => {
-        if (inv.id !== input.invoiceId) return inv;
-        const newPaid = Math.min(inv.totalAmount, inv.paidAmount + settledDelta);
-        const status = newPaid >= inv.totalAmount ? 'Paid' : newPaid > 0 ? 'Partially Paid' : inv.status;
-        return { ...inv, paidAmount: newPaid, status };
-      });
-
-      const accounts = adjustAccountBalance(prev.accounts, input.accountId, inrReceived, 'in');
-
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.date,
-        companyId: target.companyId,
-        type: 'Income',
-        party: target.client,
-        remarks: `Payment against ${target.invoiceNo}`,
-        accountId: input.accountId,
-        amount: inrReceived,
-        currency: target.currency,
-        foreignAmount: target.currency === 'USD' ? input.receivedAmount : undefined,
-        exchangeRate: target.currency === 'USD' ? rate : undefined,
-        tdsAmount: tds,
-        gstAmount: target.gstEnabled ? Math.round((inrReceived * target.gstRate) / (100 + target.gstRate)) : 0,
-        gstInclusive: target.gstEnabled,
-        gstRate: target.gstRate,
-        utr: input.utr,
-        invoiceId: target.id,
-        updatedBy: prev.currentUser.name,
-      };
-
-      return {
-        ...prev,
-        invoices,
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Invoice',
-            'Payment Recorded',
-            `Recorded ${formatINR(inrReceived)} against ${target.invoiceNo} (${target.client}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast('Invoice payment recorded & ledger updated');
-  };
-
-  const updateInvoiceSettings = (invoiceSettings: InvoiceSettings) => {
-    setState((prev) => ({
-      ...prev,
-      invoiceSettings,
-      auditLogs: [makeAudit(prev.currentUser.name, 'Invoice', 'Settings Updated', `Updated prefix to ${invoiceSettings.prefix}.`), ...prev.auditLogs],
-    }));
-    pushToast('Invoice settings saved');
-  };
-
-  const addBankAccount = (acc: Omit<BankAccount, 'id'>, replenishFromAccountId?: string) => {
-    setState((prev) => {
-      const newId = uid('acc');
-      const shouldReplenish = Boolean(replenishFromAccountId && acc.type === 'Cash' && acc.balance > 0);
-      const accounts = prev.accounts.map((a) =>
-        shouldReplenish && a.id === replenishFromAccountId
-          ? { ...a, balance: Math.max(0, a.balance - acc.balance) }
-          : a
+          incomplete: !r.party.trim() || undefined,
+          importKey: importKey(accountId, r),
+        }))
       );
-      const sourceAcc = shouldReplenish ? prev.accounts.find((a) => a.id === replenishFromAccountId) : undefined;
-      const newTxns = shouldReplenish
-        ? [
-            {
-              id: uid('txn'),
-              txnCode: nextTxnCode(prev.transactions),
-              date: acc.asOfDate,
-              companyId: acc.companyId,
-              type: 'Transfer' as const,
-              party: `Cash Replenishment — ${sourceAcc?.displayName || 'Bank'} → ${acc.displayName}`,
-              remarks: `Opening cash balance replenished from ${sourceAcc?.displayName || 'Bank'}`,
-              accountId: replenishFromAccountId!,
-              toAccountId: newId,
-              amount: acc.balance,
-              transferMode: 'Cash Replenishment',
-              utr: `CASH-${Date.now().toString().slice(-6)}`,
-              updatedBy: prev.currentUser.name,
-            },
-            ...prev.transactions,
-          ]
-        : prev.transactions;
+      return audit(next, 'Banking', 'Statement imported', `${rows.length} rows into ${acc.displayName}.`);
+    }, `${rows.length} rows imported`);
 
-      return {
-        ...prev,
-        accounts: [{ ...acc, id: newId }, ...accounts],
-        transactions: newTxns,
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Banking', 'Account Added', `Added ${acc.type} account ${acc.displayName} (${formatINR(acc.balance)}).`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`${acc.displayName} added to Banking`);
+  /* ---------- Invoices ---------- */
+  const checkInvoice = (s: AppState, inv: InvoiceDraft, id?: string): string | null => {
+    if (!inv.invoiceNo.trim()) return 'Enter the invoice number';
+    if (s.invoices.some((i) => i.id !== id && i.invoiceNo.toLowerCase() === inv.invoiceNo.trim().toLowerCase())) return `${inv.invoiceNo.trim()} is already used`;
+    if (!inv.client.trim()) return 'Enter the client';
+    if (!isDate(inv.date) || !isDate(inv.dueDate)) return 'Enter the invoice and due dates';
+    if (inv.dueDate < inv.date) return 'Due date is before the invoice date';
+    if (!(inv.totalAmount > 0)) return 'Add at least one item with an amount';
+    return null;
   };
-
-  const createFacility: FinanceContextValue['createFacility'] = (input) => {
-    setState((prev) => {
-      const code = `BL-${String(prev.facilities.length + 1).padStart(3, '0')}`;
-      const id = uid('fac');
-      const evId = uid('fe');
-      const kind = input.nature === 'Inter-Company' ? 'Transfer' : 'Disbursement';
-      const facility: BorrowLendFacility = {
-        ...input,
-        id,
-        code,
-        settledAmount: 0,
-        status: 'Active',
-        events: [
-          {
-            id: evId,
-            date: input.disbursementDate,
-            amount: input.principalAmount,
-            interestComponent: 0,
-            accountId: input.accountId,
-            toAccountId: input.toAccountId,
-            utr: input.utr,
-            remarks: input.purpose || `${input.nature} facility initiated`,
-            kind,
-          },
-        ],
-      };
-
-      let accounts = prev.accounts;
-      if (input.nature === 'Borrowing') {
-        accounts = adjustAccountBalance(accounts, input.accountId, input.principalAmount, 'in');
-      } else if (input.nature === 'Lending') {
-        accounts = adjustAccountBalance(accounts, input.accountId, input.principalAmount, 'out');
-      } else if (input.nature === 'Inter-Company') {
-        accounts = adjustAccountBalance(accounts, input.accountId, input.principalAmount, 'out');
-        if (input.toAccountId) {
-          accounts = adjustAccountBalance(accounts, input.toAccountId, input.principalAmount, 'in');
-        }
-      }
-
-      const txnType: TransactionType =
-        input.nature === 'Borrowing' ? 'Borrow' : input.nature === 'Lending' ? 'Lend' : 'Inter-Company';
-
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.disbursementDate,
-        companyId: input.companyId,
-        type: txnType,
-        party: input.partyName,
-        remarks: `${code} — ${input.purpose || input.nature}`,
-        accountId: input.accountId,
-        toAccountId: input.toAccountId,
-        amount: input.principalAmount,
-        utr: input.utr,
-        facilityId: id,
-        facilityEventId: evId,
-        facilityAction: 'create',
-        updatedBy: prev.currentUser.name,
-      };
-
-      return {
-        ...prev,
-        facilities: [facility, ...prev.facilities],
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Borrow & Lend', `${input.nature} Created`, `Created ${code} (${input.partyName}) for ${formatINR(input.principalAmount)}.`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`${input.nature} facility created`);
-  };
-
-  const recordFacilityEvent: FinanceContextValue['recordFacilityEvent'] = (input) => {
-    setState((prev) => {
-      const target = prev.facilities.find((f) => f.id === input.facilityId);
-      if (!target) return prev;
-      const totalCash = input.amount + input.interestComponent;
-      const newSettled = Math.min(target.principalAmount, target.settledAmount + input.amount);
-      const status: 'Settled' | 'Active' = newSettled >= target.principalAmount ? 'Settled' : 'Active';
-      const kind: 'Repayment' | 'Receipt' | 'Settlement' =
-        target.nature === 'Borrowing' ? 'Repayment' : target.nature === 'Lending' ? 'Receipt' : 'Settlement';
-
-      const evId = uid('fe');
-      const facilities = prev.facilities.map((f) =>
-        f.id === input.facilityId
-          ? {
-              ...f,
-              settledAmount: newSettled,
-              status,
-              events: [
-                {
-                  id: evId,
-                  date: input.date,
-                  amount: input.amount,
-                  interestComponent: input.interestComponent,
-                  accountId: input.accountId,
-                  toAccountId: input.toAccountId,
-                  utr: input.utr,
-                  remarks: input.remarks || `${kind} recorded`,
-                  kind,
-                },
-                ...f.events,
-              ],
-            }
-          : f
+  const createInvoice = (inv: InvoiceDraft) =>
+    change('invoices', (s) => {
+      const bad = checkInvoice(s, inv);
+      if (bad) return bad;
+      const number = Number(inv.invoiceNo.trim().slice(s.invoiceSettings.prefix.length));
+      const usesPrefix = inv.invoiceNo.trim().startsWith(s.invoiceSettings.prefix) && Number.isInteger(number);
+      return audit(
+        {
+          ...s,
+          invoices: [{ ...inv, invoiceNo: inv.invoiceNo.trim(), client: inv.client.trim(), id: uid('inv'), paidAmount: 0, status: 'Pending', seq: seqNow() }, ...s.invoices],
+          invoiceSettings: usesPrefix ? { ...s.invoiceSettings, nextSequence: Math.max(s.invoiceSettings.nextSequence, number + 1) } : s.invoiceSettings,
+        },
+        'Invoices',
+        'Invoice created',
+        `${inv.invoiceNo.trim()} for ${inv.client.trim()}, ${formatMoney(inv.totalAmount, inv.currency)}.`
       );
+    }, `Invoice ${inv.invoiceNo} created`);
 
-      let accounts = prev.accounts;
-      if (target.nature === 'Borrowing') {
-        accounts = adjustAccountBalance(accounts, input.accountId, totalCash, 'out');
-      } else if (target.nature === 'Lending') {
-        accounts = adjustAccountBalance(accounts, input.accountId, totalCash, 'in');
-      } else if (target.nature === 'Inter-Company') {
-        accounts = adjustAccountBalance(accounts, input.accountId, input.amount, 'out');
-        if (input.toAccountId) accounts = adjustAccountBalance(accounts, input.toAccountId, input.amount, 'in');
-      }
+  const updateInvoice = (id: string, inv: InvoiceDraft) =>
+    change('invoices', (s) => {
+      const old = s.invoices.find((i) => i.id === id);
+      if (!old) return 'That invoice no longer exists';
+      const bad = checkInvoice(s, inv, id);
+      if (bad) return bad;
+      if (old.paidAmount > 0 && inv.currency !== old.currency) return 'Currency can not change after a payment is recorded';
+      if (inv.totalAmount < old.paidAmount - 0.005) return `Total can not be below the ${formatMoney(old.paidAmount, old.currency)} already received`;
+      return audit({ ...s, invoices: s.invoices.map((i) => (i.id === id ? { ...i, ...inv, invoiceNo: inv.invoiceNo.trim(), client: inv.client.trim() } : i)) }, 'Invoices', 'Invoice edited', `${inv.invoiceNo.trim()}, ${formatMoney(inv.totalAmount, inv.currency)}.`);
+    }, 'Invoice saved');
 
-      const txnType: TransactionType =
-        target.nature === 'Borrowing' ? 'Borrow' : target.nature === 'Lending' ? 'Lend' : 'Inter-Company';
+  const deleteInvoice = (id: string) =>
+    change('invoices', (s) => {
+      const inv = s.invoices.find((i) => i.id === id);
+      if (!inv) return s;
+      if (s.transactions.some((t) => t.invoiceId === id)) return `${inv.invoiceNo} has payments recorded. Delete those entries first.`;
+      return audit({ ...s, invoices: s.invoices.filter((i) => i.id !== id) }, 'Invoices', 'Invoice deleted', `${inv.invoiceNo} (${inv.client}).`);
+    }, 'Invoice deleted', 'info');
 
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.date,
-        companyId: target.companyId,
-        type: txnType,
-        party: target.partyName,
-        remarks: `${target.code} ${kind} — ${input.remarks || 'Scheduled entry'}`,
-        accountId: input.accountId,
-        toAccountId: input.toAccountId,
-        amount: totalCash,
-        utr: input.utr,
-        facilityId: target.id,
-        facilityEventId: evId,
-        facilityAction: 'event',
-        updatedBy: prev.currentUser.name,
-      };
-
-      return {
-        ...prev,
-        facilities,
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Borrow & Lend', `${kind} Recorded`, `Recorded ${formatINR(totalCash)} on ${target.code} (${target.partyName}).`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast('Facility transaction recorded');
-  };
-
-  const createEmployeeLoan: FinanceContextValue['createEmployeeLoan'] = (input) => {
-    setState((prev) => {
-      const code = `LN-${String(prev.employeeLoans.length + 1).padStart(3, '0')}`;
-      const id = uid('emp');
-      const recovered = input.alreadyDisbursed ? input.alreadyRecoveredAmount || 0 : 0;
-      const loan: EmployeeLoan = {
-        id,
-        code,
-        companyId: input.companyId,
-        employeeName: input.employeeName,
-        department: input.department || 'Operations',
-        principalAmount: input.principalAmount,
-        recoveredAmount: recovered,
-        interestRate: input.interestRate,
-        tenureMonths: input.tenureMonths,
-        installmentAmount: input.installmentAmount,
-        recoveryMode: input.recoveryMode,
-        disbursementAccountId: input.disbursementAccountId,
-        disbursementDate: input.disbursementDate,
-        expectedClosureDate: input.expectedClosureDate,
-        purpose: input.purpose,
-        status: recovered >= input.principalAmount ? 'Closed' : 'Active',
-        events: [],
-      };
-
-      const accounts = input.alreadyDisbursed
-        ? prev.accounts
-        : prev.accounts.map((acc) =>
-            acc.id === input.disbursementAccountId
-              ? { ...acc, balance: Math.max(0, acc.balance - input.principalAmount) }
-              : acc
-          );
-
-      const newTxns = input.alreadyDisbursed
-        ? prev.transactions
-        : [
-            {
-              id: uid('txn'),
-              txnCode: nextTxnCode(prev.transactions),
-              date: input.disbursementDate,
-              companyId: input.companyId,
-              type: 'Employee Loan' as const,
-              party: input.employeeName,
-              remarks: `${code} — Loan Disbursed (${input.purpose || 'Employee advance'})`,
-              accountId: input.disbursementAccountId,
-              amount: input.principalAmount,
-              loanId: id,
-              loanAction: 'disburse' as const,
-              utr: `LOAN-${code}`,
-              updatedBy: prev.currentUser.name,
-            },
-            ...prev.transactions,
-          ];
-
-      return {
-        ...prev,
-        employeeLoans: [loan, ...prev.employeeLoans],
-        accounts,
-        transactions: newTxns,
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Employee Loans', 'Loan Created', `Created ${code} for ${input.employeeName} (${formatINR(input.principalAmount)}).`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`Employee loan created for ${input.employeeName}`);
-  };
-
-  const recordEmployeeLoanRecovery: FinanceContextValue['recordEmployeeLoanRecovery'] = (input) => {
-    setState((prev) => {
-      const target = prev.employeeLoans.find((l) => l.id === input.loanId);
-      if (!target) return prev;
-      const newRecovered = Math.min(target.principalAmount, target.recoveredAmount + input.amount);
-      const status: 'Closed' | 'Active' = newRecovered >= target.principalAmount ? 'Closed' : 'Active';
-
-      const evId = uid('ee');
-      const employeeLoans = prev.employeeLoans.map((l) =>
-        l.id === input.loanId
-          ? {
-              ...l,
-              recoveredAmount: newRecovered,
-              status,
-              events: [
-                {
-                  id: evId,
-                  date: input.date,
-                  amount: input.amount,
-                  channel: input.channel,
-                  accountId: input.accountId,
-                  utr: input.utr,
-                  remarks: input.remarks || `${input.channel} recovery`,
-                },
-                ...l.events,
-              ],
-            }
-          : l
-      );
-
-      const accounts = adjustAccountBalance(prev.accounts, input.accountId, input.amount, 'in');
-
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: input.date,
-        companyId: target.companyId,
-        type: 'Employee Loan',
-        party: target.employeeName,
-        remarks: `${target.employeeName} — ${target.code} EMI Recovery (${input.channel})`,
-        accountId: input.accountId,
-        amount: input.amount,
-        loanId: target.id,
-        loanEventId: evId,
-        loanAction: 'recovery',
-        utr: input.utr,
-        updatedBy: prev.currentUser.name,
-      };
-
-      return {
-        ...prev,
-        employeeLoans,
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Employee Loans', 'Recovery Recorded', `Recovered ${formatINR(input.amount)} from ${target.employeeName} (${target.code}).`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast(`EMI recovery of ${formatINR(input.amount)} recorded`);
-  };
-
-  const recordWithdrawal: FinanceContextValue['recordWithdrawal'] = (input) => {
-    let wasPaused = false;
-    setState((prev) => {
-      const partner = prev.partners.find((p) => p.id === input.partnerId);
-      if (!partner) return prev;
-      const targetMonth = input.date.slice(0, 7) || currentMonthISO();
-      const limit = prev.withdrawalPolicy.globalMonthlyLimit || partner.monthlyLimit;
-      const currentTotal = prev.withdrawals
-        .filter((w) => w.partnerId === input.partnerId && w.status === 'Completed' && w.date.startsWith(targetMonth))
-        .reduce((s, w) => s + w.amount, 0);
-      const exceeds = currentTotal + input.amount > limit;
-      const paused = exceeds && prev.withdrawalPolicy.overLimitAlertGate && prev.withdrawalPolicy.pausePayoutOnOverLimit;
-      wasPaused = paused;
-
-      const wdId = uid('wd');
-      const withdrawal = {
-        id: wdId,
-        partnerId: input.partnerId,
-        companyId: input.companyId,
-        date: input.date,
-        amount: input.amount,
-        withdrawalType: input.withdrawalType,
-        accountId: input.accountId,
-        utr: input.utr,
-        remarks: input.remarks || `${input.withdrawalType} — ${partner.name}`,
-        status: (paused ? 'Pending Approval' : 'Completed') as 'Completed' | 'Pending Approval',
-      };
-
-      const accounts = paused
-        ? prev.accounts
-        : adjustAccountBalance(prev.accounts, input.accountId, input.amount, 'out');
-
-      const transactions = paused
-        ? prev.transactions
-        : [
-            {
-              id: uid('txn'),
-              txnCode: nextTxnCode(prev.transactions),
-              date: input.date,
-              companyId: input.companyId,
-              type: 'Partner Withdraw' as const,
-              party: partner.name,
-              remarks: withdrawal.remarks,
-              accountId: input.accountId,
-              amount: input.amount,
-              partnerId: partner.id,
-              withdrawalId: wdId,
-              utr: input.utr,
-              updatedBy: prev.currentUser.name,
-            },
-            ...prev.transactions,
-          ];
-
-      const reached80 = !exceeds && prev.withdrawalPolicy.nearLimitAlert80 && currentTotal + input.amount >= limit * 0.8;
-      const notifications =
-        exceeds || reached80
-          ? [
-              {
-                id: uid('notif'),
-                category: 'Compliance' as const,
-                title: exceeds
-                  ? `${partner.name} exceeded monthly withdrawal cap (${formatINR(limit)}) — ${paused ? 'awaiting Founder approval' : 'alert logged'}.`
-                  : `${partner.name} reached ${Math.round(((currentTotal + input.amount) / limit) * 100)}% of monthly withdrawal limit.`,
-                timeAgo: 'Just now',
-                read: false,
-                targetPage: 'withdrawals' as const,
-              },
-              ...prev.notifications,
-            ]
-          : prev.notifications;
-
-      return {
-        ...prev,
-        withdrawals: [withdrawal, ...prev.withdrawals],
-        accounts,
-        transactions,
-        notifications,
-        auditLogs: [
-          makeAudit(
-            prev.currentUser.name,
-            'Withdrawals',
-            paused ? 'Withdrawal Held for Approval' : 'Partner Withdrawal Completed',
-            `${partner.name}: ${formatINR(input.amount)} (${input.withdrawalType}).`
-          ),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-
-    if (wasPaused) {
-      pushToast('Over-limit withdrawal placed in Pending Approval queue', 'warning');
-    } else {
-      pushToast(`Partner withdrawal of ${formatINR(input.amount)} recorded`);
+  const patchLinks = (id: string, fn: (l: InvoicePaymentLink[]) => InvoicePaymentLink[], done: string) =>
+    change('invoices', (s) => ({ ...s, invoices: s.invoices.map((i) => (i.id === id ? { ...i, paymentLinks: fn(i.paymentLinks) } : i)) }), done);
+  const addPaymentLink: FinanceContextValue['addPaymentLink'] = (id, link) => {
+    if (!/^https:\/\/[^\s]+\.[^\s]+/i.test(link.url)) {
+      pushToast('Paste a full link starting with https://', 'error');
+      return false;
     }
+    return patchLinks(id, (l) => [...l, { ...link, id: uid('pl') }], 'Payment link added');
+  };
+  const removePaymentLink = (id: string, linkId: string) => patchLinks(id, (l) => l.filter((x) => x.id !== linkId), 'Payment link removed');
+
+  const recordInvoicePayment: FinanceContextValue['recordInvoicePayment'] = (i) =>
+    change('invoices', (s) => {
+      const inv = s.invoices.find((x) => x.id === i.invoiceId);
+      if (!inv) return 'That invoice no longer exists';
+      const t = incomeTxn(s, {
+        ...i,
+        companyId: inv.companyId,
+        client: inv.client,
+        folderId: s.folders.find((f) => f.name.toLowerCase() === inv.client.toLowerCase())?.id,
+        currency: inv.currency,
+        remarks: '',
+      });
+      if (typeof t === 'string') return t;
+      return audit(addTxns(s, [t]), 'Invoices', 'Payment recorded', `${inv.invoiceNo}: ${formatINR(t.amount)} received${t.tdsAmount ? ` and ${formatINR(t.tdsAmount)} TDS` : ''} into ${accountName(s, i.accountId)}.`);
+    }, 'Payment recorded');
+
+  const updateInvoiceSettings = (x: InvoiceSettings) =>
+    change('invoices', (s) => {
+      if (!(x.nextSequence >= 1) || !(x.defaultPaymentTermsDays >= 0)) return 'Enter valid numbers';
+      return audit({ ...s, invoiceSettings: { ...x, prefix: x.prefix.trim() } }, 'Invoices', 'Numbering updated', `Next invoice is ${x.prefix.trim()}${x.nextSequence}.`);
+    }, 'Invoice settings saved');
+
+  /* ---------- Bank accounts ---------- */
+  const addBankAccount: FinanceContextValue['addBankAccount'] = (acc, from) =>
+    change('banking', (s) => {
+      if (!acc.displayName.trim()) return 'Enter an account name';
+      if (acc.accountNumber && s.accounts.some((a) => a.accountNumber === acc.accountNumber)) return 'That account number is already added';
+      if (from && !(from.amount > 0)) return 'Enter the top-up amount';
+      const id = uid('acc');
+      let next: AppState = { ...s, accounts: [...s.accounts, { ...acc, displayName: acc.displayName.trim(), openingBalance: cleanAmount(acc.openingBalance), balance: 0, id, seq: seqNow() }] };
+      if (from) {
+        const src = s.accounts.find((a) => a.id === from.accountId);
+        if (!src) return 'Choose where the cash came from';
+        next = addTxns(next, [
+          { date: acc.asOfDate, companyId: src.companyId, type: 'Transfer', party: `${src.displayName} → ${acc.displayName.trim()}`, remarks: 'Opening cash', accountId: src.id, toAccountId: id, amount: cleanAmount(from.amount), transferMode: 'Cash withdrawal', utr: '' },
+        ]);
+      }
+      return audit(next, 'Banking', 'Account added', `${acc.displayName.trim()} (${acc.type}).`);
+    }, 'Account added');
+
+  const updateBankAccount: FinanceContextValue['updateBankAccount'] = (id, patch) =>
+    change('banking', (s) => {
+      if (patch.displayName !== undefined && !patch.displayName.trim()) return 'Enter an account name';
+      if (patch.accountNumber && s.accounts.some((a) => a.id !== id && a.accountNumber === patch.accountNumber)) return 'That account number is already added';
+      return audit({ ...s, accounts: s.accounts.map((a) => (a.id === id ? { ...a, ...patch } : a)) }, 'Banking', 'Account updated', `${patch.displayName || accountName(s, id)}${patch.openingBalance !== undefined ? `, opening balance ${formatINR(patch.openingBalance)}` : ''}.`);
+    }, 'Account saved');
+
+  const deleteBankAccount = (id: string) =>
+    change('banking', (s) => {
+      if (s.transactions.some((t) => t.accountId === id || t.toAccountId === id)) return 'This account has entries, so it can only be archived';
+      return audit({ ...s, accounts: s.accounts.filter((a) => a.id !== id) }, 'Banking', 'Account deleted', `${accountName(s, id)}.`);
+    }, 'Account deleted', 'info');
+
+  /* ---------- Borrow & lend ---------- */
+  const createFacility = (i: FacilityDraft) =>
+    change('borrowLend', (s) => {
+      if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.disbursementDate)) return 'Enter a date';
+      if (!i.accountId) return 'Choose an account';
+      const inter = i.nature === 'Inter-Company';
+      if (inter && (!i.toCompanyId || i.toCompanyId === i.companyId)) return 'Choose two different companies';
+      if (inter && (!i.toAccountId || i.toAccountId === i.accountId)) return 'Choose two different accounts';
+      if (!inter && !i.partyName.trim()) return 'Enter who this is with';
+      const id = uid('fac');
+      const code = nextCode(s.facilities.map((f) => f.code), 'BL-', 3);
+      const type = i.nature === 'Borrowing' ? 'Borrow' : i.nature === 'Lending' ? 'Lend' : 'Inter-Company';
+      const f: BorrowLendFacility = { ...i, id, code, settledAmount: 0, status: 'Active', events: [], seq: seqNow(), maturityDate: i.maturityDate || addMonths(i.disbursementDate, i.tenureMonths) };
+      const next = addTxns({ ...s, facilities: [f, ...s.facilities] }, [
+        { date: i.disbursementDate, companyId: i.companyId, type, party: i.partyName.trim(), remarks: `${code} — ${i.purpose.trim() || `${i.nature} started`}`, accountId: i.accountId, toAccountId: inter ? i.toAccountId : undefined, amount: cleanAmount(i.principalAmount), utr: i.utr.trim(), facilityId: id, facilityAction: 'create' },
+      ]);
+      return audit(next, 'Borrow & Lend', `${i.nature} added`, `${code} with ${i.partyName.trim()}, ${formatINR(i.principalAmount)}.`);
+    }, 'Saved and balance updated');
+
+  const recordFacilityEvent: FinanceContextValue['recordFacilityEvent'] = (i) =>
+    change('borrowLend', (s) => {
+      const f = s.facilities.find((x) => x.id === i.facilityId);
+      if (!f) return 'That record no longer exists';
+      const interest = cleanAmount(i.interestComponent || 0);
+      const principal = cleanAmount(i.amount);
+      if (principal < 0 || interest < 0 || !(principal + interest > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.date)) return 'Enter a date';
+      const left = round2(f.principalAmount - f.settledAmount);
+      if (principal > left + 0.005) return `${f.code} has only ${formatINR(left)} principal left. Put anything extra under interest.`;
+      const inter = f.nature === 'Inter-Company';
+      if (inter && (!i.toAccountId || i.toAccountId === i.accountId)) return 'Choose two different accounts';
+      const label = f.nature === 'Borrowing' ? 'Repayment' : f.nature === 'Lending' ? 'Receipt' : 'Settlement';
+      const next = addTxns(s, [
+        {
+          date: i.date,
+          companyId: inter ? f.toCompanyId || f.companyId : f.companyId,
+          type: f.nature === 'Borrowing' ? 'Borrow' : f.nature === 'Lending' ? 'Lend' : 'Inter-Company',
+          party: f.partyName,
+          remarks: `${f.code} ${label}${i.remarks.trim() ? ` — ${i.remarks.trim()}` : ''}`,
+          accountId: i.accountId,
+          toAccountId: inter ? i.toAccountId : undefined,
+          amount: round2(principal + interest),
+          interestComponent: interest || undefined,
+          utr: i.utr.trim(),
+          facilityId: f.id,
+          facilityAction: 'event',
+        },
+      ]);
+      const pref = f.nature === 'Borrowing' ? 'np-2' : 'np-3';
+      return audit(notify(next, { category: 'Banking & Imports', title: `${f.code} ${label.toLowerCase()} of ${formatINR(principal + interest)} recorded.`, targetPage: 'borrow-lend' }, pref), 'Borrow & Lend', `${label} recorded`, `${f.code} (${f.partyName}): ${formatINR(principal)} principal, ${formatINR(interest)} interest.`);
+    }, 'Payment recorded');
+
+  const deleteFacility = (id: string) =>
+    change('borrowLend', (s) => {
+      const f = s.facilities.find((x) => x.id === id);
+      if (!f) return s;
+      return audit({ ...s, facilities: s.facilities.filter((x) => x.id !== id), transactions: s.transactions.filter((t) => t.facilityId !== id) }, 'Borrow & Lend', 'Record deleted', `${f.code} (${f.partyName}) and its entries.`);
+    }, 'Deleted with its entries; balances updated', 'info');
+
+  /* ---------- Employee loans ---------- */
+  const createEmployeeLoan: FinanceContextValue['createEmployeeLoan'] = ({ alreadyDisbursed, alreadyRecoveredAmount, ...i }) =>
+    change('employeeLoans', (s) => {
+      if (!i.employeeName.trim()) return 'Enter the employee name';
+      if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.disbursementDate)) return 'Enter a date';
+      const before = alreadyDisbursed ? cleanAmount(alreadyRecoveredAmount || 0) : 0;
+      if (before > i.principalAmount) return 'Recovered amount is more than the loan';
+      if (!alreadyDisbursed && !i.disbursementAccountId) return 'Choose the account the loan is paid from';
+      const id = uid('emp');
+      const code = nextCode(s.employeeLoans.map((l) => l.code), 'LN-', 3);
+      const loan: EmployeeLoan = { ...i, id, code, employeeName: i.employeeName.trim(), openingRecovered: before, recoveredAmount: 0, status: 'Active', events: [], seq: seqNow() };
+      let next: AppState = { ...s, employeeLoans: [loan, ...s.employeeLoans] };
+      if (!alreadyDisbursed)
+        next = addTxns(next, [
+          { date: i.disbursementDate, companyId: i.companyId, type: 'Employee Loan', party: loan.employeeName, remarks: `${code} — Loan disbursed${i.purpose.trim() ? ` (${i.purpose.trim()})` : ''}`, accountId: i.disbursementAccountId, amount: cleanAmount(i.principalAmount), loanId: id, loanAction: 'disburse', utr: `LOAN-${code}` },
+        ]);
+      return audit(next, 'Employee Loans', 'Loan added', `${code} for ${loan.employeeName}, ${formatINR(i.principalAmount)}.`);
+    }, 'Loan added');
+
+  const recordEmployeeLoanRecovery: FinanceContextValue['recordEmployeeLoanRecovery'] = (i) =>
+    change('employeeLoans', (s) => {
+      const l = s.employeeLoans.find((x) => x.id === i.loanId);
+      if (!l) return 'That loan no longer exists';
+      if (!(i.amount > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.date)) return 'Enter a date';
+      if (!i.accountId) return 'Choose an account';
+      const left = round2(l.principalAmount - l.recoveredAmount);
+      if (i.amount > left + 0.005) return `${l.code} has only ${formatINR(left)} left to recover`;
+      const next = addTxns(s, [
+        { date: i.date, companyId: l.companyId, type: 'Employee Loan', party: l.employeeName, remarks: i.remarks.trim() || `${l.code} — EMI #${l.events.length + 1} recovered`, accountId: i.accountId, amount: cleanAmount(i.amount), loanId: l.id, loanAction: 'recovery', channel: i.channel, utr: i.utr.trim() },
+      ]);
+      return audit(notify(next, { category: 'Banking & Imports', title: `${formatINR(i.amount)} recovered from ${l.employeeName} (${l.code}).`, targetPage: 'employee-loans' }, 'np-1'), 'Employee Loans', 'Recovery recorded', `${formatINR(i.amount)} from ${l.employeeName} (${l.code}).`);
+    }, `Recovery of ${formatINR(i.amount)} recorded`);
+
+  const deleteEmployeeLoan = (id: string) =>
+    change('employeeLoans', (s) => {
+      const l = s.employeeLoans.find((x) => x.id === id);
+      if (!l) return s;
+      return audit({ ...s, employeeLoans: s.employeeLoans.filter((x) => x.id !== id), transactions: s.transactions.filter((t) => t.loanId !== id) }, 'Employee Loans', 'Loan deleted', `${l.code} (${l.employeeName}) and its entries.`);
+    }, 'Loan deleted with its entries; balances updated', 'info');
+
+  /* ---------- Partner withdrawals ---------- */
+  const withdrawalTxn = (s: AppState, w: AppState['withdrawals'][number]): NewTxn => ({
+    date: w.date,
+    companyId: w.companyId,
+    type: 'Partner Withdraw',
+    party: s.partners.find((p) => p.id === w.partnerId)?.name || 'Partner',
+    remarks: w.remarks,
+    accountId: w.accountId,
+    amount: w.amount,
+    partnerId: w.partnerId,
+    withdrawalId: w.id,
+    utr: w.utr,
+  });
+
+  const recordWithdrawal: FinanceContextValue['recordWithdrawal'] = (i) => {
+    let held = false;
+    return change('withdrawals', (s) => {
+      const p = s.partners.find((x) => x.id === i.partnerId);
+      if (!p) return 'Choose a partner';
+      if (!(i.amount > 0)) return 'Enter an amount above zero';
+      if (!isDate(i.date)) return 'Enter a date';
+      if (!i.accountId) return 'Choose an account';
+      const policy = s.withdrawalPolicy;
+      const limit = p.monthlyLimit || policy.globalMonthlyLimit;
+      const taken = s.withdrawals.filter((w) => w.partnerId === p.id && w.status === 'Completed' && w.date.startsWith(i.date.slice(0, 7))).reduce((n, w) => n + w.amount, 0);
+      const total = taken + i.amount;
+      const over = limit > 0 && total > limit;
+      held = over && (policy.pausePayoutOnOverLimit || policy.requireFounderApproval);
+      const w = { ...i, id: uid('wd'), amount: cleanAmount(i.amount), utr: i.utr.trim(), remarks: i.remarks.trim() || i.withdrawalType, status: held ? ('Pending Approval' as const) : ('Completed' as const), seq: seqNow() };
+      let next: AppState = { ...s, withdrawals: [w, ...s.withdrawals] };
+      if (!held) next = addTxns(next, [withdrawalTxn(s, w)]);
+      if (over && policy.overLimitAlertGate)
+        next = notify(next, { category: 'Compliance', title: `${p.name} would pass the ${formatINR(limit)} monthly limit${held ? '; payment held for approval' : ''}.`, targetPage: 'withdrawals' }, 'np-4');
+      else if (!over && limit > 0 && policy.nearLimitAlert80 && total >= limit * 0.8)
+        next = notify(next, { category: 'Compliance', title: `${p.name} has used ${Math.round((total / limit) * 100)}% of the monthly limit.`, targetPage: 'withdrawals' }, 'np-4');
+      return audit(next, 'Withdrawals', held ? 'Withdrawal held' : 'Withdrawal paid', `${p.name} ${formatINR(i.amount)} (${i.withdrawalType}).`);
+    }, () => (held ? 'Over the monthly limit: held for approval, no money moved' : `Withdrawal of ${formatINR(i.amount)} recorded`));
   };
 
-  const approveWithdrawal = (withdrawalId: string) => {
-    setState((prev) => {
-      const target = prev.withdrawals.find((w) => w.id === withdrawalId);
-      if (!target || target.status === 'Completed') return prev;
-      const partner = prev.partners.find((p) => p.id === target.partnerId);
-      const withdrawals = prev.withdrawals.map((w) =>
-        w.id === withdrawalId ? { ...w, status: 'Completed' as const } : w
-      );
-      const accounts = prev.accounts.map((acc) =>
-        acc.id === target.accountId ? { ...acc, balance: Math.max(0, acc.balance - target.amount) } : acc
-      );
-      const txn: Transaction = {
-        id: uid('txn'),
-        txnCode: nextTxnCode(prev.transactions),
-        date: target.date,
-        companyId: target.companyId,
-        type: 'Partner Withdraw',
-        party: partner?.name || 'Partner',
-        remarks: `${target.remarks} (Founder Approved)`,
-        accountId: target.accountId,
-        amount: target.amount,
-        partnerId: target.partnerId,
-        withdrawalId: target.id,
-        utr: target.utr,
-        updatedBy: prev.currentUser.name,
-      };
-      return {
-        ...prev,
-        withdrawals,
-        accounts,
-        transactions: [txn, ...prev.transactions],
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Withdrawals', 'Over-Limit Approved', `Approved ${formatINR(target.amount)} withdrawal for ${partner?.name}.`),
-          ...prev.auditLogs,
-        ],
-      };
+  const decide = (id: string, approve: boolean) => {
+    if (!can('settings')) {
+      pushToast('Only a Founder / Admin can approve or reject withdrawals', 'error');
+      return false;
+    }
+    return change('withdrawals', (s) => {
+      const w = s.withdrawals.find((x) => x.id === id);
+      if (!w || w.status !== 'Pending Approval') return 'Someone has already decided this request';
+      const done = { ...w, status: approve ? ('Completed' as const) : ('Rejected' as const), decidedBy: s.currentUser.name };
+      const next: AppState = { ...s, withdrawals: s.withdrawals.map((x) => (x.id === id ? done : x)) };
+      return audit(approve ? addTxns(next, [withdrawalTxn(s, w)]) : next, 'Withdrawals', approve ? 'Withdrawal approved' : 'Withdrawal rejected', `${s.partners.find((p) => p.id === w.partnerId)?.name || 'Partner'} ${formatINR(w.amount)}.`);
+    }, approve ? 'Approved and paid' : 'Request rejected', approve ? 'success' : 'info');
+  };
+
+  const savePartner: FinanceContextValue['savePartner'] = (p, id) =>
+    change('settings', (s) => {
+      if (!p.name.trim()) return 'Enter the partner name';
+      if (!(p.monthlyLimit >= 0)) return 'Enter a valid limit';
+      const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name: p.name.trim() } : x)) : [...s.partners, { ...p, name: p.name.trim(), id: uid('part'), seq: seqNow() }];
+      return audit({ ...s, partners }, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${p.name.trim()}, limit ${formatINR(p.monthlyLimit)} a month.`);
+    }, 'Partner saved');
+  const deletePartner = (id: string) =>
+    change('settings', (s) => {
+      if (s.withdrawals.some((w) => w.partnerId === id)) return 'This partner has withdrawals, so the record must stay';
+      return audit({ ...s, partners: s.partners.filter((p) => p.id !== id) }, 'Withdrawals', 'Partner removed', s.partners.find((p) => p.id === id)?.name || '');
+    }, 'Partner removed', 'info');
+
+  /* ---------- Folders & tags ---------- */
+  const folderClash = (s: AppState, name: string, id?: string) => s.folders.some((f) => f.id !== id && f.name.toLowerCase() === name.trim().toLowerCase());
+  const addFolder = (f: Omit<FolderItem, 'id'>) =>
+    change('transactions', (s) => {
+      if (!f.name.trim()) return 'Enter a folder name';
+      if (folderClash(s, f.name)) return `"${f.name.trim()}" already exists`;
+      return audit({ ...s, folders: [...s.folders, { ...f, name: f.name.trim(), id: uid('fol'), seq: seqNow() }] }, 'Folders', 'Folder added', f.name.trim());
+    }, 'Folder created');
+  const updateFolder: FinanceContextValue['updateFolder'] = (id, patch) =>
+    change('transactions', (s) => {
+      if (patch.name !== undefined && !patch.name.trim()) return 'Enter a folder name';
+      if (patch.name && folderClash(s, patch.name, id)) return `"${patch.name.trim()}" already exists`;
+      return audit({ ...s, folders: s.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) }, 'Folders', 'Folder updated', patch.name || s.folders.find((f) => f.id === id)?.name || '');
+    }, 'Folder saved');
+  const deleteFolder = (id: string) =>
+    change('transactions', (s) =>
+      audit(
+        { ...s, folders: s.folders.filter((f) => f.id !== id), transactions: s.transactions.map((t) => (t.folderId === id ? { ...t, folderId: undefined } : t)) },
+        'Folders',
+        'Folder deleted',
+        s.folders.find((f) => f.id === id)?.name || ''
+      ), 'Folder deleted; its entries are kept', 'info');
+  const addTag = (tag: Omit<TagItem, 'id'>) =>
+    change('transactions', (s) => {
+      if (!tag.name.trim()) return 'Enter a tag name';
+      if (s.tags.some((t) => t.name.toLowerCase() === tag.name.trim().toLowerCase())) return `"${tag.name.trim()}" already exists`;
+      return audit({ ...s, tags: [...s.tags, { ...tag, name: tag.name.trim(), id: uid('tag'), seq: seqNow() }] }, 'Folders', 'Tag added', tag.name.trim());
+    }, 'Tag created');
+  const toggleTagStatus = (id: string) => change('transactions', (s) => ({ ...s, tags: s.tags.map((t) => (t.id === id ? { ...t, active: !t.active } : t)) }));
+  const deleteTag = (id: string) =>
+    change('transactions', (s) => {
+      if (s.folders.some((f) => f.tagId === id)) return 'Folders use this tag. Move them first, or turn the tag off.';
+      return audit({ ...s, tags: s.tags.filter((t) => t.id !== id) }, 'Folders', 'Tag deleted', s.tags.find((t) => t.id === id)?.name || '');
+    }, 'Tag deleted', 'info');
+
+  /* ---------- Settings ---------- */
+  const updateOrganization = (patch: Partial<OrganizationSettings>) =>
+    change('settings', (s) => {
+      if (patch.usdInrRate !== undefined && !(patch.usdInrRate > 0)) return 'Enter a valid dollar rate';
+      if (patch.orgName !== undefined && !patch.orgName.trim()) return 'Enter the organization name';
+      return audit({ ...s, organization: { ...s.organization, ...patch } }, 'Settings', 'Organization updated', Object.keys(patch).length === 1 && patch.usdInrRate ? `Dollar rate set to ₹${patch.usdInrRate}.` : 'Organization details changed.');
+    }, 'Organization saved');
+  const addCompany = (c: Omit<Company, 'id'>) =>
+    change('settings', (s) => {
+      if (!c.name.trim()) return 'Enter the company name';
+      if (s.companies.some((x) => (c.gstin && x.gstin === c.gstin) || x.name.toLowerCase() === c.name.trim().toLowerCase())) return 'That company is already added';
+      return audit({ ...s, companies: [...s.companies, { ...c, id: uid('comp'), seq: seqNow() }] }, 'Settings', 'Company added', c.name.trim());
+    }, 'Company added');
+  const updateCompany: FinanceContextValue['updateCompany'] = (id, patch) =>
+    change('settings', (s) => {
+      if (patch.name !== undefined && !patch.name.trim()) return 'Enter the company name';
+      return audit({ ...s, companies: s.companies.map((c) => (c.id === id ? { ...c, ...patch } : c)) }, 'Settings', 'Company updated', patch.name || s.companies.find((c) => c.id === id)?.name || '');
+    }, 'Company saved');
+  const deleteCompany = (id: string) =>
+    change('settings', (s) => {
+      if (s.companies.length === 1) return 'A workspace needs at least one company';
+      const used = [s.accounts, s.transactions, s.invoices, s.facilities, s.employeeLoans, s.withdrawals, s.folders].some((rows) => (rows as Array<{ companyId: string }>).some((r) => r.companyId === id)) || s.facilities.some((f) => f.toCompanyId === id);
+      if (used) return 'This company has accounts or entries, so it can not be deleted';
+      return audit({ ...s, companies: s.companies.filter((c) => c.id !== id) }, 'Settings', 'Company deleted', s.companies.find((c) => c.id === id)?.name || '');
+    }, 'Company deleted', 'info');
+  const updateWithdrawalPolicy = (p: WithdrawalPolicy) =>
+    change('settings', (s) => {
+      if (!(p.globalMonthlyLimit > 0)) return 'Enter a monthly limit above zero';
+      // Partners who were on the old standard limit follow the new one; individual limits stay.
+      const partners = s.partners.map((x) => (x.monthlyLimit === s.withdrawalPolicy.globalMonthlyLimit ? { ...x, monthlyLimit: p.globalMonthlyLimit, annualLimit: p.globalMonthlyLimit * 12 } : x));
+      return audit({ ...s, withdrawalPolicy: p, partners }, 'Settings', 'Withdrawal policy updated', `Standard limit ${formatINR(p.globalMonthlyLimit)} a month.`);
+    }, 'Withdrawal policy saved');
+
+  const lastAdmin = (s: AppState, id: string) => {
+    const admins = s.users.filter((u) => s.roles.find((r) => r.name === u.role)?.permissions.settings);
+    return admins.length === 1 && admins[0].id === id;
+  };
+  const inviteUser: FinanceContextValue['inviteUser'] = (u) =>
+    change('settings', (s) => {
+      if (!u.name.trim() || !/^\S+@\S+\.\S+$/.test(u.email.trim())) return 'Enter a name and a valid email';
+      if (s.users.some((x) => x.email.toLowerCase() === u.email.trim().toLowerCase())) return 'That email is already in the team';
+      return audit({ ...s, users: [...s.users, { ...u, name: u.name.trim(), email: u.email.trim().toLowerCase(), id: uid('usr'), status: 'Invited', twoFactorEnabled: false, seq: seqNow() }] }, 'Settings', 'Person added', `${u.name.trim()} as ${u.role}.`);
+    }, 'Person added. They can sign in here with this email.');
+  const updateUser: FinanceContextValue['updateUser'] = (id, patch) =>
+    change('settings', (s) => {
+      if (patch.role && lastAdmin(s, id) && !s.roles.find((r) => r.name === patch.role)?.permissions.settings) return 'At least one person must keep settings access';
+      return audit({ ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }, 'Settings', 'Person updated', s.users.find((u) => u.id === id)?.name || '');
+    }, 'Person saved');
+  const removeUser = (id: string) =>
+    change('settings', (s) => {
+      if (id === s.currentUser.id) return 'You can not remove yourself';
+      if (lastAdmin(s, id)) return 'At least one person must keep settings access';
+      return audit({ ...s, users: s.users.filter((u) => u.id !== id) }, 'Settings', 'Person removed', s.users.find((u) => u.id === id)?.name || '');
+    }, 'Person removed', 'info');
+  const toggleRolePermission = (roleId: string, key: PermissionKey) =>
+    change('settings', (s) => {
+      if (roleId === ADMIN_ROLE_ID) return 'Founder / Admin always has full access';
+      return audit({ ...s, roles: s.roles.map((r) => (r.id === roleId ? { ...r, permissions: { ...r.permissions, [key]: !r.permissions[key] } } : r)) }, 'Settings', 'Role changed', `${s.roles.find((r) => r.id === roleId)?.name}: ${AREA_LABEL[key]}.`);
     });
-    pushToast('Pending withdrawal approved & disbursed');
-  };
+  const addRole: FinanceContextValue['addRole'] = (name, description, copyFrom) =>
+    change('settings', (s) => {
+      if (!name.trim()) return 'Enter a role name';
+      if (s.roles.some((r) => r.name.toLowerCase() === name.trim().toLowerCase())) return 'That role already exists';
+      const base = s.roles.find((r) => r.id === copyFrom) || s.roles[s.roles.length - 1];
+      return audit({ ...s, roles: [...s.roles, { id: uid('role'), name: name.trim(), description: description.trim(), permissions: { ...base.permissions }, seq: seqNow() }] }, 'Settings', 'Role added', name.trim());
+    }, 'Role added');
+  const deleteRole = (id: string) =>
+    change('settings', (s) => {
+      const r = s.roles.find((x) => x.id === id);
+      if (!r) return s;
+      if (id === ADMIN_ROLE_ID) return 'Founder / Admin can not be deleted';
+      if (s.users.some((u) => u.role === r.name)) return 'People still have this role. Change their role first.';
+      return audit({ ...s, roles: s.roles.filter((x) => x.id !== id) }, 'Settings', 'Role deleted', r.name);
+    }, 'Role deleted', 'info');
+  const toggleNotificationPref = (id: string, channel: 'web' | 'email') =>
+    change(null, (s) => ({ ...s, notificationPreferences: s.notificationPreferences.map((p) => (p.id === id ? { ...p, [channel]: !p[channel] } : p)) }));
 
-  const rejectWithdrawal = (withdrawalId: string) => {
-    setState((prev) => {
-      const target = prev.withdrawals.find((w) => w.id === withdrawalId);
-      if (!target || target.status !== 'Pending Approval') return prev;
-      const partner = prev.partners.find((p) => p.id === target.partnerId);
-      return {
-        ...prev,
-        withdrawals: prev.withdrawals.map((w) =>
-          w.id === withdrawalId ? { ...w, status: 'Rejected' as const } : w
-        ),
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Withdrawals', 'Over-Limit Rejected', `Rejected ${formatINR(target.amount)} withdrawal request for ${partner?.name}.`),
-          ...prev.auditLogs,
-        ],
-      };
+  /* ---------- Notifications: stored events plus reminders worked out live ---------- */
+  const notifications = useMemo(() => {
+    const live = liveAlerts(state);
+    const stored = new Map(state.notifications.map((n) => [n.id, n]));
+    return [
+      ...live.map((n) => ({ ...n, read: Boolean(stored.get(n.id)?.read) })),
+      ...state.notifications.filter((n) => !n.id.startsWith('live-')),
+    ].sort((a, b) => Number(a.read) - Number(b.read) || b.at.localeCompare(a.at));
+  }, [state]);
+
+  const markRead = (ids: string[]) => {
+    if (readOnly.current || !ids.length) return;
+    change(null, (s) => {
+      const byId = new Map(s.notifications.map((n) => [n.id, n]));
+      const live = new Set(liveAlerts(s).map((n) => n.id));
+      for (const n of notifications) if (ids.includes(n.id)) byId.set(n.id, { ...n, read: true });
+      return { ...s, notifications: [...byId.values()].filter((n) => !n.id.startsWith('live-') || live.has(n.id)) };
     });
-    pushToast('Pending withdrawal request rejected', 'info');
-  };
-
-  const addFolder = (folder: Omit<FolderItem, 'id'>) => {
-    setState((prev) => ({
-      ...prev,
-      folders: [{ ...folder, id: uid('fol') }, ...prev.folders],
-      auditLogs: [makeAudit(prev.currentUser.name, 'Folders', 'Folder Added', `Created folder/party "${folder.name}".`), ...prev.auditLogs],
-    }));
-    pushToast(`Folder "${folder.name}" created`);
-  };
-
-  const updateFolder = (folderId: string, patch: Partial<Omit<FolderItem, 'id'>>) => {
-    setState((prev) => ({
-      ...prev,
-      folders: prev.folders.map((f) => (f.id === folderId ? { ...f, ...patch } : f)),
-      auditLogs: [makeAudit(prev.currentUser.name, 'Folders', 'Folder Updated', `Updated folder details.`), ...prev.auditLogs],
-    }));
-    pushToast('Folder updated');
-  };
-
-  const deleteFolder = (folderId: string) => {
-    setState((prev) => {
-      const target = prev.folders.find((f) => f.id === folderId);
-      return {
-        ...prev,
-        folders: prev.folders.filter((f) => f.id !== folderId),
-        transactions: prev.transactions.map((t) => (t.folderId === folderId ? { ...t, folderId: undefined } : t)),
-        auditLogs: [
-          makeAudit(prev.currentUser.name, 'Folders', 'Folder Deleted', `Deleted folder "${target?.name || folderId}".`),
-          ...prev.auditLogs,
-        ],
-      };
-    });
-    pushToast('Folder removed', 'info');
-  };
-
-  const addTag = (tag: Omit<TagItem, 'id'>) => {
-    setState((prev) => ({
-      ...prev,
-      tags: [...prev.tags, { ...tag, id: uid('tag') }],
-      auditLogs: [makeAudit(prev.currentUser.name, 'Folders', 'Tag Added', `Created tag "${tag.name}".`), ...prev.auditLogs],
-    }));
-    pushToast(`Tag "${tag.name}" created`);
-  };
-
-  const toggleTagStatus = (tagId: string) => {
-    setState((prev) => ({
-      ...prev,
-      tags: prev.tags.map((t) => (t.id === tagId ? { ...t, active: !t.active } : t)),
-    }));
-  };
-
-  const updateOrganization = (patch: Partial<OrganizationSettings>) => {
-    setState((prev) => ({
-      ...prev,
-      organization: { ...prev.organization, ...patch },
-      auditLogs: [makeAudit(prev.currentUser.name, 'Settings', 'Organization Updated', 'Updated organization configuration.'), ...prev.auditLogs],
-    }));
-    pushToast('Organization profile updated');
-  };
-
-  const addCompany = (company: Omit<Company, 'id'>) => {
-    setState((prev) => ({
-      ...prev,
-      companies: [...prev.companies, { ...company, id: uid('comp') }],
-      auditLogs: [makeAudit(prev.currentUser.name, 'Settings', 'Company Added', `Added entity ${company.legalName} (${company.gstin}).`), ...prev.auditLogs],
-    }));
-    pushToast(`Company "${company.name}" added`);
-  };
-
-  const updateWithdrawalPolicy = (withdrawalPolicy: WithdrawalPolicy) => {
-    setState((prev) => ({
-      ...prev,
-      withdrawalPolicy,
-      partners: prev.partners.map((p) => ({
-        ...p,
-        monthlyLimit: withdrawalPolicy.globalMonthlyLimit,
-        annualLimit: withdrawalPolicy.globalMonthlyLimit,
-      })),
-      auditLogs: [
-        makeAudit(prev.currentUser.name, 'Settings', 'Withdrawal Policy Updated', `Monthly cap set to ${formatINR(withdrawalPolicy.globalMonthlyLimit)}.`),
-        ...prev.auditLogs,
-      ],
-    }));
-    pushToast('Withdrawal policy & thresholds saved');
-  };
-
-  const inviteUser = (user: Omit<UserItem, 'id' | 'status' | 'twoFactorEnabled'>) => {
-    setState((prev) => ({
-      ...prev,
-      users: [...prev.users, { ...user, id: uid('usr'), status: 'Invited', twoFactorEnabled: false }],
-      auditLogs: [makeAudit(prev.currentUser.name, 'Settings', 'User Invited', `Invited ${user.name} (${user.email}) as ${user.role}.`), ...prev.auditLogs],
-    }));
-    pushToast(`Invitation sent to ${user.email}`);
-  };
-
-  const removeUser = (userId: string) => {
-    setState((prev) => {
-      const target = prev.users.find((u) => u.id === userId);
-      return {
-        ...prev,
-        users: prev.users.filter((u) => u.id !== userId),
-        auditLogs: [makeAudit(prev.currentUser.name, 'Settings', 'Access Removed', `Revoked workspace access for ${target?.email || userId}.`), ...prev.auditLogs],
-      };
-    });
-    pushToast('User access removed', 'info');
-  };
-
-  const toggleRolePermission = (roleId: string, key: keyof RolePermissionMatrix['permissions']) => {
-    setState((prev) => ({
-      ...prev,
-      roles: prev.roles.map((r) =>
-        r.id === roleId ? { ...r, permissions: { ...r.permissions, [key]: !r.permissions[key] } } : r
-      ),
-    }));
-  };
-
-  const addRole = (name: string, description: string, copyFromRoleId?: string) => {
-    setState((prev) => {
-      const base = prev.roles.find((r) => r.id === copyFromRoleId);
-      const permissions = base
-        ? { ...base.permissions }
-        : {
-            dashboard: true,
-            transactions: true,
-            invoices: false,
-            banking: false,
-            borrowLend: false,
-            employeeLoans: false,
-            withdrawals: false,
-            taxes: false,
-            settings: false,
-          };
-      return {
-        ...prev,
-        roles: [...prev.roles, { id: uid('role'), name, description, permissions }],
-        auditLogs: [makeAudit(prev.currentUser.name, 'Settings', 'Role Created', `Created custom role "${name}".`), ...prev.auditLogs],
-      };
-    });
-    pushToast(`Role "${name}" added`);
-  };
-
-  const toggleNotificationPref = (id: string, channel: 'web' | 'email') => {
-    setState((prev) => ({
-      ...prev,
-      notificationPreferences: prev.notificationPreferences.map((p) =>
-        p.id === id ? { ...p, [channel]: !p[channel] } : p
-      ),
-    }));
-  };
-
-  const markNotificationRead = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
-    }));
-  };
-
-  const markAllNotificationsRead = () => {
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
-    }));
   };
 
   return (
     <FinanceContext.Provider
       value={{
         state,
+        phase,
+        sync,
+        slowConnect,
+        useThisDeviceOnly,
+        retrySync: () => cloud.current?.retry(),
+        can,
+        isAdmin: can('settings'),
+        notifications,
         lastSyncedAt,
         activePage,
         setActivePage,
@@ -1643,50 +1338,60 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         toasts,
         pushToast,
         dismissToast,
-        setAuthScreen,
-        setSelectedCompanyId,
+        setAuthScreen: (authScreen) => setDevice({ authScreen }),
+        setSelectedCompanyId: (companyId) => setDevice({ companyId }),
         signInUser,
-        signUpUser,
-        completeOnboardingOrg,
-        completeOnboardingFy,
-        finishOnboarding,
-        startFreshWorkspace,
-        resetDemoData,
+        createWorkspace,
+        loadSampleData,
         updateCurrentUser,
         addExpenses,
         addIncome,
         addTransfer,
         completeTransaction,
         updateTransaction,
-        deleteTransaction,
-        bulkDeleteTransactions,
+        deleteTransactions,
         importStatementRows,
         createInvoice,
+        updateInvoice,
+        deleteInvoice,
+        addPaymentLink,
+        removePaymentLink,
         recordInvoicePayment,
         updateInvoiceSettings,
         addBankAccount,
+        updateBankAccount,
+        deleteBankAccount,
         createFacility,
         recordFacilityEvent,
+        deleteFacility,
         createEmployeeLoan,
         recordEmployeeLoanRecovery,
+        deleteEmployeeLoan,
         recordWithdrawal,
-        approveWithdrawal,
-        rejectWithdrawal,
+        approveWithdrawal: (id) => decide(id, true),
+        rejectWithdrawal: (id) => decide(id, false),
+        savePartner,
+        deletePartner,
         addFolder,
         updateFolder,
         deleteFolder,
         addTag,
         toggleTagStatus,
+        deleteTag,
         updateOrganization,
         addCompany,
+        updateCompany,
+        deleteCompany,
         updateWithdrawalPolicy,
         inviteUser,
+        updateUser,
         removeUser,
         toggleRolePermission,
         addRole,
+        deleteRole,
         toggleNotificationPref,
-        markNotificationRead,
-        markAllNotificationsRead,
+        markNotificationRead: (id) => markRead([id]),
+        markAllNotificationsRead: () => markRead(notifications.filter((n) => !n.read).map((n) => n.id)),
       }}
     >
       {children}

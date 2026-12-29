@@ -58,10 +58,11 @@ export function toneForStatus(status: string): Tone {
     case 'Partially Paid':
     case 'Pending Approval':
     case 'Invited':
-      return 'amber';
     case 'Pending':
+      return 'amber';
     case 'Overdue':
     case 'Expired':
+    case 'Rejected':
       return 'red';
     default:
       return 'slate';

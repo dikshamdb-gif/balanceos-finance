@@ -1,30 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   Building2,
-  Calendar,
   SlidersHorizontal,
   ArrowRight,
 } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { inPeriod } from '../../lib/ledger';
+import { receivables as openInvoices, taxEntries } from '../../lib/reports';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel, todayISO } from '../../utils/format';
 import { Badge, toneForTxnType } from '../ui/Badge';
+import { EmptyState, PeriodSelect, usePeriods } from '../ui/Kit';
 
 interface DashboardPageProps {
   onQuickCreate: (kind: string) => void;
 }
-
-const BASE_MONTHS = [
-  '2026-04',
-  '2026-05',
-  '2026-06',
-  '2026-07',
-  '2026-08',
-  '2026-09',
-  '2026-10',
-  '2026-11',
-  '2026-12',
-];
 
 const DONUT_COLORS = ['#0b63e5', '#16a34a', '#f59e0b', '#8b5cf6', '#ec4899'];
 
@@ -34,47 +23,36 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
     setSelectedCompanyId,
     setActivePage,
     setSelectedTxnId,
-    setAuthScreen,
-    updateOrganization,
   } = useFinance();
 
-  const [dateFilter, setDateFilter] = useState<string>('all');
+  const periods = usePeriods();
+  const [dateFilter, setDateFilter] = useState<string>(`fy:${periods.thisFy}`);
   const [showAllElements, setShowAllElements] = useState(true);
   const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
 
   const compFilter = state.selectedCompanyId;
-  const activeMonthForCap = dateFilter === 'all' ? currentMonthISO() : dateFilter;
+  const isMonth = /^\d{4}-\d{2}$/.test(dateFilter);
+  const activeMonthForCap = isMonth ? dateFilter : currentMonthISO();
 
-  const availableMonths = useMemo(() => {
-    const set = new Set<string>(BASE_MONTHS);
-    state.transactions.forEach((t) => {
-      if (/^\d{4}-\d{2}/.test(t.date)) {
-        set.add(t.date.slice(0, 7));
-      }
-    });
-    return [...set].sort();
-  }, [state.transactions]);
+  // The chart always shows one full year, so quiet months stay visible.
+  const chartYear = dateFilter.startsWith('fy:') ? Number(dateFilter.slice(3)) : isMonth ? (periods.years.find((y) => periods.fyMonths(y).includes(dateFilter)) ?? periods.thisFy) : periods.thisFy;
+  const availableMonths = periods.fyMonths(chartYear);
 
   const filteredTxns = useMemo(() => {
     return state.transactions.filter((t) => {
       if (compFilter !== 'all' && t.companyId !== compFilter) return false;
-      if (dateFilter !== 'all' && !t.date.startsWith(dateFilter)) return false;
+      if (!inPeriod(t.date, dateFilter, periods.start)) return false;
       return true;
     });
-  }, [state.transactions, compFilter, dateFilter]);
+  }, [state.transactions, compFilter, dateFilter, periods.start]);
 
   const filteredAccounts = useMemo(
-    () => state.accounts.filter((a) => compFilter === 'all' || a.companyId === compFilter),
+    () => state.accounts.filter((a) => !a.archived && (compFilter === 'all' || a.companyId === compFilter)),
     [state.accounts, compFilter]
   );
 
-  const filteredInvoices = useMemo(
-    () => state.invoices.filter((i) => compFilter === 'all' || i.companyId === compFilter),
-    [state.invoices, compFilter]
-  );
-
   const filteredFacilities = useMemo(
-    () => state.facilities.filter((f) => compFilter === 'all' || f.companyId === compFilter),
+    () => state.facilities.filter((f) => compFilter === 'all' || f.companyId === compFilter || f.toCompanyId === compFilter),
     [state.facilities, compFilter]
   );
 
@@ -95,7 +73,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
         (w) =>
           (compFilter === 'all' || w.companyId === compFilter) &&
           w.status === 'Completed' &&
-          (dateFilter === 'all' || w.date.startsWith(dateFilter))
+          inPeriod(w.date, dateFilter, periods.start)
       )
       .reduce((s, w) => s + w.amount, 0);
     const empLoanOutstanding = filteredEmpLoans.reduce(
@@ -119,14 +97,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       .filter((f) => f.nature === 'Inter-Company')
       .reduce((s, f) => s + Math.max(0, f.principalAmount - f.settledAmount), 0);
 
-    const gstCollected = filteredTxns
-      .filter((t) => t.type === 'Income')
-      .reduce((s, t) => s + (t.gstAmount || 0), 0);
-    const gstPaid = filteredTxns
-      .filter((t) => t.type === 'Expense')
-      .reduce((s, t) => s + (t.gstAmount || 0), 0);
-    const netGstPayable = Math.max(0, gstCollected - gstPaid);
-    const totalTds = filteredTxns.reduce((s, t) => s + (t.tdsAmount || 0), 0);
+    const taxes = taxEntries(state, compFilter).filter((e) => inPeriod(e.date, dateFilter, periods.start));
+    const tax = (kind: string) => taxes.filter((e) => e.kind === kind).reduce((n, e) => n + e.tax, 0);
+    const gstCollected = tax('GST Output');
+    const gstPaid = tax('GST Input');
+    const netGstPayable = gstCollected - gstPaid;
+    const tdsReceivable = tax('TDS Receivable');
+    const tdsPayable = tax('TDS Payable');
 
     return {
       totalIncome,
@@ -142,34 +119,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       gstCollected,
       gstPaid,
       netGstPayable,
-      totalTds,
+      tdsReceivable,
+      tdsPayable,
     };
-  }, [filteredTxns, filteredAccounts, filteredFacilities, filteredEmpLoans, state.withdrawals, compFilter]);
+  }, [filteredTxns, filteredAccounts, filteredFacilities, filteredEmpLoans, state, compFilter, dateFilter, periods.start]);
 
   // Chart data (100% derived from actual ledger transactions)
   const monthlySeries = useMemo(() => {
     return availableMonths.map((ym) => {
       const [y, m] = ym.split('-').map(Number);
       const label = new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short' });
-      const txInc = state.transactions
-        .filter((t) => (compFilter === 'all' || t.companyId === compFilter) && t.type === 'Income' && t.date.startsWith(ym))
-        .reduce((s, t) => s + t.amount, 0);
-      const txExp = state.transactions
-        .filter((t) => (compFilter === 'all' || t.companyId === compFilter) && t.type === 'Expense' && t.date.startsWith(ym))
-        .reduce((s, t) => s + t.amount, 0);
+      const sum = (type: string) =>
+        state.transactions
+          .filter((t) => (compFilter === 'all' || t.companyId === compFilter) && t.type === type && t.date.startsWith(ym))
+          .reduce((n, t) => n + t.amount, 0);
       return {
         key: ym,
         label,
-        income: txInc,
-        expense: txExp,
+        income: sum('Income'),
+        expense: sum('Expense'),
       };
     });
-  }, [availableMonths, state.transactions, compFilter]);
+  }, [chartYear, periods.start, state.transactions, compFilter]);
 
-  const maxChartVal = Math.max(
-    100000,
-    ...monthlySeries.map((m) => Math.max(m.income, m.expense))
-  );
+  // Round the axis up to a clean number: 1, 2, 2.5 or 5 times a power of ten.
+  const peak = Math.max(1000, ...monthlySeries.map((m) => Math.max(m.income, m.expense)));
+  const power = 10 ** Math.floor(Math.log10(peak));
+  const maxChartVal = [1, 1.2, 1.5, 2, 2.5, 5, 10].map((n) => n * power).find((n) => n >= peak) || peak;
 
   // Income Breakdown Donut (sums 100% of filtered income so center matches Total Income KPI)
   const incomeBreakdown = useMemo(() => {
@@ -177,7 +153,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
     filteredTxns
       .filter((t) => t.type === 'Income')
       .forEach((t) => {
-        const key = t.party || 'Uncategorized Receipts';
+        const key = t.party || 'Not categorized';
         map.set(key, (map.get(key) || 0) + t.amount);
       });
     const sortedAll = [...map.entries()].sort((a, b) => b[1] - a[1]);
@@ -196,7 +172,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       .forEach((t) => {
         const folder = state.folders.find((f) => f.id === t.folderId);
         const tag = state.tags.find((tg) => tg.id === folder?.tagId);
-        const label = tag?.name || folder?.name || 'Operations';
+        const label = tag?.name || folder?.name || 'No folder';
         map.set(label, (map.get(label) || 0) + t.amount);
       });
     const rows = [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -208,89 +184,46 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
   const companyRows = useMemo(() => {
     return state.companies.map((c) => {
       const inc = state.transactions
-        .filter((t) => t.companyId === c.id && t.type === 'Income')
+        .filter((t) => t.companyId === c.id && inPeriod(t.date, dateFilter, periods.start) && t.type === 'Income')
         .reduce((s, t) => s + t.amount, 0);
       const exp = state.transactions
-        .filter((t) => t.companyId === c.id && t.type === 'Expense')
+        .filter((t) => t.companyId === c.id && inPeriod(t.date, dateFilter, periods.start) && t.type === 'Expense')
         .reduce((s, t) => s + t.amount, 0);
       const bal = state.accounts
         .filter((a) => a.companyId === c.id && a.type !== 'Corporate Card')
         .reduce((s, a) => s + a.balance, 0);
       return { company: c, income: inc, expense: exp, net: inc - exp, balance: bal };
     });
-  }, [state.companies, state.transactions, state.accounts]);
+  }, [state.companies, state.transactions, state.accounts, dateFilter, periods.start]);
 
-  // Receivables Aging (live due-date evaluation)
   const receivables = useMemo(() => {
-    let totalDue = 0;
-    let current = 0;
-    let dueSoon = 0;
-    let overdue = 0;
-    const today = todayISO();
-    filteredInvoices.forEach((inv) => {
-      const rate = inv.currency === 'USD' ? 96 : 1;
-      const due = Math.max(0, inv.totalAmount - inv.paidAmount) * rate;
-      if (due <= 0) return;
-      totalDue += due;
-      if (inv.status === 'Overdue' || inv.dueDate < today) overdue += due;
-      else if (inv.status === 'Partially Paid') dueSoon += due;
-      else current += due;
-    });
-    return { totalDue, current, dueSoon, overdue };
-  }, [filteredInvoices]);
+    const rows = openInvoices(state, compFilter, todayISO());
+    const sum = (keep: (r: (typeof rows)[number]) => boolean) => rows.filter(keep).reduce((n, r) => n + r.inr, 0);
+    return {
+      totalDue: sum(() => true),
+      overdue: sum((r) => r.late > 0),
+      dueSoon: sum((r) => r.late <= 0 && r.late >= -7),
+      current: sum((r) => r.late < -7),
+    };
+  }, [state, compFilter]);
 
   const partnerRows = useMemo(() => {
-    const cap = state.withdrawalPolicy.globalMonthlyLimit || 100000;
     return state.partners.map((p) => {
+      const cap = p.monthlyLimit || state.withdrawalPolicy.globalMonthlyLimit;
       const drawn = state.withdrawals
         .filter((w) => w.partnerId === p.id && w.status === 'Completed' && w.date.startsWith(activeMonthForCap))
         .reduce((s, w) => s + w.amount, 0);
-      const pct = Math.min(100, Math.round((drawn / cap) * 100));
+      const pct = cap > 0 ? Math.round((drawn / cap) * 100) : 0;
       return { ...p, drawn, cap, pct };
     });
   }, [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, activeMonthForCap]);
 
-  const showGate = state.organization.showPrereqBanner;
   const isFreshEmpty = state.accounts.length === 0 && state.transactions.length === 0;
 
   if (isFreshEmpty) {
     return (
       <div className="space-y-6">
-        {showGate && (
-          <section className="rounded-[12px] border border-[#b45309] bg-white p-6 shadow-xs">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="flex items-start gap-4">
-                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#fef3c7] text-[#b45309]">
-                  <AlertTriangle className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-[20px] font-semibold tracking-[-0.2px] text-[#0f172a]">
-                    Add these required details before recording transactions
-                  </h2>
-                  <p className="mt-1 max-w-[740px] text-[14px] text-[#475569]">
-                    Complete Organization & Financial Year setup to unlock invoicing, GST tracking, and bank imports.
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setAuthScreen('onboarding-org')}
-                      className="rounded-[8px] bg-[#004cb6] px-5 py-2 text-[14px] font-medium text-white hover:bg-[#0b63e5]"
-                    >
-                      Resume Setup (Step 2 of 4)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateOrganization({ showPrereqBanner: false })}
-                      className="rounded-[8px] border border-[#e2e8f0] px-4 py-2 text-[13px] font-medium text-[#475569] hover:bg-[#f8fafc]"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
+        
 
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-[12px] border border-[#e2e8f0] bg-white p-5 shadow-xs">
@@ -317,12 +250,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
 
         <section className="rounded-[12px] border border-[#e2e8f0] bg-white p-6 shadow-xs">
           <h2 className="text-[18px] font-semibold text-[#0f172a]">Get started with your BalanceOS workspace</h2>
-          <p className="mt-1 text-[13px] text-[#475569]">Complete these 4 steps to populate your live financial command center.</p>
+          <p className="mt-1 text-[13px] text-[#475569]">Four steps to see your money here. Start with an account.</p>
           <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <article className="flex flex-col justify-between rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
               <div>
                 <h3 className="text-[15px] font-semibold text-[#0f172a]">1. Add Bank & Cash</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">Add HDFC, ICICI, or Petty Cash with opening balances.</p>
+                <p className="mt-1 text-[12px] text-[#475569]">Add each account with its opening balance.</p>
               </div>
               <button
                 type="button"
@@ -335,20 +268,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
             <article className="flex flex-col justify-between rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
               <div>
                 <h3 className="text-[15px] font-semibold text-[#0f172a]">2. Import Statement</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">Upload CSV/Excel bank feed to auto-populate ledger.</p>
+                <p className="mt-1 text-[12px] text-[#475569]">Upload the CSV file from your bank.</p>
               </div>
               <button
                 type="button"
                 onClick={() => setActivePage('transactions')}
                 className="mt-4 text-left text-[13px] font-medium text-[#004cb6] hover:underline"
               >
-                Import Feed →
+                Import statement →
               </button>
             </article>
             <article className="flex flex-col justify-between rounded-[10px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
               <div>
                 <h3 className="text-[15px] font-semibold text-[#0f172a]">3. Create an Invoice</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">Issue a GST tax invoice and track TDS & payments.</p>
+                <p className="mt-1 text-[12px] text-[#475569]">Make a GST invoice and track its payments.</p>
               </div>
               <button
                 type="button"
@@ -379,99 +312,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
 
   return (
     <div className="space-y-6">
-      {/* Prerequisite Gate Banner (if fresh onboarding was skipped) */}
-      {showGate && (
-        <section className="rounded-[12px] border border-[#b45309] bg-white p-6 shadow-xs">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-4">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[#fef3c7] text-[#b45309]">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-[20px] font-semibold tracking-[-0.2px] text-[#0f172a]">
-                  Add these required details before recording transactions
-                </h2>
-                <p className="mt-1 max-w-[740px] text-[14px] text-[#475569]">
-                  You chose to explore the dashboard first. Complete Organization & Financial Year setup to unlock invoicing, GST tracking, and bank imports.
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAuthScreen('onboarding-org')}
-                    className="rounded-[8px] bg-[#004cb6] px-5 py-2 text-[14px] font-medium text-white hover:bg-[#0b63e5]"
-                  >
-                    Resume Setup (Step 2 of 4)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updateOrganization({ showPrereqBanner: false })}
-                    className="rounded-[8px] border border-[#e2e8f0] px-4 py-2 text-[13px] font-medium text-[#475569] hover:bg-[#f8fafc]"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-6 grid gap-4 md:grid-cols-3">
-            <article className="flex flex-col justify-between rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-              <div>
-                <Badge label="Required" tone="red" />
-                <h3 className="mt-2 text-[16px] font-semibold">1. Organization & Entity</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">
-                  Add company name, entity type, PAN, and registered state.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAuthScreen('onboarding-org')}
-                className="mt-3 text-left text-[12px] font-medium text-[#004cb6] hover:underline"
-              >
-                Add Organization →
-              </button>
-            </article>
-            <article className="flex flex-col justify-between rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-              <div>
-                <Badge label="Required" tone="red" />
-                <h3 className="mt-2 text-[16px] font-semibold">2. Financial Year & Currency</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">
-                  Confirm FY 2025–26 (Apr–Mar), INR (₹), and Indian numbering.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAuthScreen('onboarding-fy')}
-                className="mt-3 text-left text-[12px] font-medium text-[#004cb6] hover:underline"
-              >
-                Set FY & Currency →
-              </button>
-            </article>
-            <article className="flex flex-col justify-between rounded-[8px] border border-[#e2e8f0] bg-[#f8fafc] p-4">
-              <div>
-                <Badge label="Optional" tone="amber" />
-                <h3 className="mt-2 text-[16px] font-semibold">3. GST & TDS Compliance</h3>
-                <p className="mt-1 text-[12px] text-[#475569]">
-                  Add 15-digit GSTIN and 10-digit TAN if your business is GST registered.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActivePage('settings')}
-                className="mt-3 text-left text-[12px] font-medium text-[#004cb6] hover:underline"
-              >
-                Configure Taxes →
-              </button>
-            </article>
-          </div>
-        </section>
-      )}
+      
 
       {/* Top Dashboard Filters Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#475569]">
           <span>
-            Live consolidated metrics for{' '}
+            Showing{' '}
             <span className="font-semibold text-[#0f172a]">
               {compFilter === 'all'
                 ? state.organization.orgName
@@ -485,7 +332,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                 : 'bg-[#fee2e2] text-[#991b1b]'
             }`}
           >
-            Net Cashflow: {kpis.totalIncome - kpis.totalExpense >= 0 ? '+' : ''}
+            Income minus expense: {kpis.totalIncome - kpis.totalExpense >= 0 ? '+' : ''}
             {formatINR(kpis.totalIncome - kpis.totalExpense)}
           </span>
           {dateFilter !== 'all' && (
@@ -494,7 +341,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
               onClick={() => setDateFilter('all')}
               className="rounded-full bg-[#eff6ff] px-2.5 py-0.5 text-[11px] font-medium text-[#004cb6] hover:bg-[#dbeafe]"
             >
-              {formatMonthLabel(dateFilter)} ✕
+              {periods.label(dateFilter)} ✕
             </button>
           )}
         </div>
@@ -517,22 +364,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
             </select>
           </div>
 
-          <div className="relative flex items-center rounded-[8px] border border-[#e2e8f0] bg-white px-3 py-1.5">
-            <Calendar className="mr-2 h-4 w-4 text-[#64748b]" />
-            <select
-              aria-label="Date Range"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
-              className="bg-transparent text-[13px] font-medium text-[#0f172a] focus:outline-none"
-            >
-              <option value="all">All FY 2026–27 ({availableMonths.length} mo)</option>
-              {[...availableMonths].reverse().map((ym) => (
-                <option key={ym} value={ym}>
-                  {formatMonthLabel(ym)}
-                </option>
-              ))}
-            </select>
-          </div>
+          <PeriodSelect value={dateFilter} onChange={setDateFilter} className="h-[36px] !py-0" />
 
           <button
             type="button"
@@ -572,8 +404,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
           {[
             { label: 'Total Borrow', value: formatINR(kpis.totalBorrow), color: 'text-[#0f172a]', page: 'borrow-lend' as const },
             { label: 'Total Lend', value: formatINR(kpis.totalLend), color: 'text-[#0f172a]', page: 'borrow-lend' as const },
-            { label: 'Total GST Payable', value: formatINR(kpis.netGstPayable), color: 'text-[#0f172a]', page: 'taxes' as const },
-            { label: 'Total TDS', value: formatINR(kpis.totalTds), color: 'text-[#0f172a]', page: 'taxes' as const },
+            { label: kpis.netGstPayable >= 0 ? 'Net GST to pay' : 'GST credit left', value: formatINR(Math.abs(kpis.netGstPayable)), color: 'text-[#0f172a]', page: 'taxes' as const },
+            { label: 'TDS to deposit', value: formatINR(kpis.tdsPayable), color: 'text-[#0f172a]', page: 'taxes' as const },
             { label: 'Company-Interchange', value: formatINR(kpis.interCompany), color: 'text-[#0f172a]', page: 'borrow-lend' as const },
           ].map((item) => (
             <button
@@ -593,12 +425,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
 
       {/* Row 2: Income vs Expense Chart (7 cols) + Partner Withdrawals (5 cols) */}
       <div className="grid gap-5 lg:grid-cols-12">
-        <article className="rounded-[12px] border border-[#e2e8f0] bg-white p-6 shadow-xs lg:col-span-8">
+        <article className="rounded-[12px] border border-[#e2e8f0] bg-white min-w-0 p-4 shadow-xs sm:p-6 lg:col-span-8">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-[16px] font-semibold text-[#0f172a]">Income vs Expense</h2>
               <p className="text-[12px] text-[#64748b]">
-                Click any month bar to drill down • {formatMonthLabel(availableMonths[0])} – {formatMonthLabel(availableMonths[availableMonths.length - 1])}
+                Click a month to see only that month • {periods.fyLabel(chartYear)}
               </p>
             </div>
             <div className="flex items-center gap-4 text-[12px] text-[#475569]">
@@ -618,22 +450,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
               <span>₹ 0</span>
             </div>
             <div className="min-w-0 flex-1">
-              <div className="relative flex h-[210px] items-end justify-between gap-2 border-b border-l border-[#e2e8f0] px-2 pb-2">
+              <div className="relative flex h-[210px] items-end justify-between gap-0.5 sm:gap-2 border-b border-l border-[#e2e8f0] px-2 pb-2">
                 <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-[#f1f5f9]" />
                 {monthlySeries.map((m) => {
-                  const incH = m.income > 0 ? Math.max(8, Math.round((m.income / maxChartVal) * 180)) : 2;
-                  const expH = m.expense > 0 ? Math.max(8, Math.round((m.expense / maxChartVal) * 180)) : 2;
+                  const incH = m.income > 0 ? Math.max(3, Math.round((m.income / maxChartVal) * 180)) : 2;
+                  const expH = m.expense > 0 ? Math.max(3, Math.round((m.expense / maxChartVal) * 180)) : 2;
                   const isHover = hoveredMonth === m.key;
                   const isSelected = dateFilter === m.key;
                   return (
                     <button
                       key={m.key}
                       type="button"
-                      onClick={() => setDateFilter((prev) => (prev === m.key ? 'all' : m.key))}
+                      onClick={() => setDateFilter((prev) => (prev === m.key ? `fy:${chartYear}` : m.key))}
                       onMouseEnter={() => setHoveredMonth(m.key)}
                       onMouseLeave={() => setHoveredMonth(null)}
                       aria-label={`${m.label} Income ${formatINR(m.income)}, Expense ${formatINR(m.expense)}`}
-                      className={`relative flex h-full flex-1 flex-col items-center justify-end rounded-t-[6px] transition-colors ${
+                      className={`relative flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-t-[6px] transition-colors ${
                         isSelected ? 'bg-[#eff6ff]' : 'hover:bg-[#f8fafc]'
                       }`}
                     >
@@ -644,16 +476,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                           <div>Out: {formatINR(m.expense)}</div>
                         </div>
                       )}
-                      <div className="flex items-end gap-1">
+                      <div className="flex items-end gap-0.5 sm:gap-1">
                         <div
                           style={{ height: `${incH}px` }}
-                          className={`w-3 rounded-t-[3px] transition-all sm:w-4 ${
+                          className={`w-1.5 rounded-t-[3px] transition-all sm:w-4 ${
                             isSelected ? 'bg-[#004cb6]' : 'bg-[#0b63e5]'
                           }`}
                         />
                         <div
                           style={{ height: `${expH}px` }}
-                          className={`w-3 rounded-t-[3px] transition-all sm:w-4 ${
+                          className={`w-1.5 rounded-t-[3px] transition-all sm:w-4 ${
                             isSelected ? 'bg-[#94a3b8]' : 'bg-[#cbd5e1]'
                           }`}
                         />
@@ -662,7 +494,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                   );
                 })}
               </div>
-              <div className="mt-2 flex justify-between px-2 text-[11px] text-[#64748b]">
+              <div className="mt-2 flex justify-between px-2 text-[9px] sm:text-[11px] text-[#64748b]">
                 {monthlySeries.map((m) => (
                   <span
                     key={m.key}
@@ -699,12 +531,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                   </div>
                   <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#e2e8f0]">
                     <div
-                      style={{ width: `${p.pct}%` }}
+                      style={{ width: `${Math.min(100, p.pct)}%` }}
                       className={`h-full rounded-full ${p.pct >= 80 ? 'bg-[#d97706]' : 'bg-[#0b63e5]'}`}
                     />
                   </div>
                   <p className="mt-1 text-[11px] text-[#64748b]">
-                    {p.pct}% of {formatINR(p.cap)} monthly limit
+                    {p.pct}% of {formatINR(p.cap)} limit in {formatMonthLabel(activeMonthForCap)}
                   </p>
                 </div>
               ))}
@@ -950,9 +782,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
               <div className="mt-4 space-y-3">
                 {filteredAccounts
                   .filter((a) => a.type !== 'Corporate Card')
-                  .slice(0, 3)
+                  .sort((a, b) => b.balance - a.balance)
+                  .slice(0, 5)
                   .map((acc) => {
-                    const pct = kpis.bankCashBalance > 0 ? Math.max(4, Math.round((acc.balance / kpis.bankCashBalance) * 100)) : 0;
+                    const pct = kpis.bankCashBalance > 0 ? Math.max(0, Math.min(100, Math.round((acc.balance / kpis.bankCashBalance) * 100))) : 0;
                     return (
                       <div key={acc.id}>
                         <div className="flex justify-between text-[12px]">
@@ -994,9 +827,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                     </>
                   )}
                 </div>
-                <div className="mt-2 flex justify-between text-[11px] text-[#64748b]">
-                  <span>Current: {formatINR(receivables.current)}</span>
-                  <span>Partial: {formatINR(receivables.dueSoon)}</span>
+                <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-[11px] text-[#64748b]">
+                  <span>Later: {formatINR(receivables.current)}</span>
+                  <span>Next 7 days: {formatINR(receivables.dueSoon)}</span>
                   <span className="text-[#dc2626]">Overdue: {formatINR(receivables.overdue)}</span>
                 </div>
               </div>
@@ -1015,20 +848,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
               </div>
               <div className="mt-4 divide-y divide-[#e2e8f0] text-[13px]">
                 <div className="flex justify-between py-2">
-                  <span className="text-[#475569]">GST Collected (Income)</span>
+                  <span className="text-[#475569]">GST on sales</span>
                   <span className="font-semibold text-[#0f172a]">{formatINR(kpis.gstCollected)}</span>
                 </div>
                 <div className="flex justify-between py-2">
-                  <span className="text-[#475569]">GST Paid (Expenses)</span>
+                  <span className="text-[#475569]">GST credit (ITC)</span>
                   <span className="font-semibold text-[#16a34a]">- {formatINR(kpis.gstPaid)}</span>
                 </div>
                 <div className="flex justify-between py-2">
-                  <span className="font-medium text-[#0f172a]">Net GST Payable</span>
-                  <span className="font-semibold text-[#004cb6]">{formatINR(kpis.netGstPayable)}</span>
+                  <span className="font-medium text-[#0f172a]">{kpis.netGstPayable >= 0 ? 'Net GST to pay' : 'GST credit left over'}</span>
+                  <span className="font-semibold text-[#004cb6]">{formatINR(Math.abs(kpis.netGstPayable))}</span>
                 </div>
                 <div className="flex justify-between py-2">
-                  <span className="text-[#475569]">TDS Deduction</span>
-                  <span className="font-semibold text-[#0f172a]">{formatINR(kpis.totalTds)}</span>
+                  <span className="text-[#475569]">TDS kept back / to deposit</span>
+<span className="font-semibold text-[#0f172a]">{formatINR(kpis.tdsReceivable)} / {formatINR(kpis.tdsPayable)}</span>
                 </div>
               </div>
             </article>
@@ -1071,7 +904,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                   className="cursor-pointer hover:bg-[#f8fafc]"
                 >
                   <td className="whitespace-nowrap px-4 py-3 text-[#475569]">{formatDisplayDate(txn.date)}</td>
-                  <td className="px-4 py-3 font-medium text-[#0f172a]">{txn.party || 'Uncategorized Entry'}</td>
+                  <td className="px-4 py-3 font-medium text-[#0f172a]">{txn.party || 'Not categorized'}</td>
                   <td className="px-4 py-3 text-[#475569]">{txn.remarks}</td>
                   <td className="px-4 py-3">
                     <Badge label={txn.type} tone={toneForTxnType(txn.type)} />
@@ -1091,6 +924,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
               ))}
             </tbody>
           </table>
+{!filteredTxns.length && <EmptyState title="No entries in this period" text="Choose another period or add an entry." />}
         </div>
       </article>
     </div>

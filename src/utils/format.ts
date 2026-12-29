@@ -1,10 +1,17 @@
+/** Whole rupees stay short; paise show only when there are some. */
+let grouping: 'en-IN' | 'en-US' = 'en-IN';
+export function setNumberGrouping(format: 'indian' | 'international'): void {
+  grouping = format === 'international' ? 'en-US' : 'en-IN';
+}
+
 export function formatINR(amount: number, showDecimals = false): string {
-  const absVal = Math.abs(amount);
-  const formatted = new Intl.NumberFormat('en-IN', {
-    minimumFractionDigits: showDecimals ? 2 : 0,
-    maximumFractionDigits: showDecimals ? 2 : 0,
+  const absVal = Math.abs(amount || 0);
+  const paise = showDecimals || Math.abs(absVal - Math.round(absVal)) > 0.004;
+  const formatted = new Intl.NumberFormat(grouping, {
+    minimumFractionDigits: paise ? 2 : 0,
+    maximumFractionDigits: paise ? 2 : 0,
   }).format(absVal);
-  return `${amount < 0 ? '-' : ''}₹ ${formatted}`;
+  return `${amount < 0 ? '-' : ''}₹\u00a0${formatted}`;
 }
 
 export function formatUSD(amount: number, showDecimals = true): string {
@@ -53,7 +60,7 @@ export function generateUTR(prefix = 'HDFCR5'): string {
 }
 
 export function formatMonthLabel(ym: string): string {
-  if (ym === 'all') return 'All FY 2026–27';
+  if (ym === 'all') return 'All time';
   const [y, m] = ym.split('-');
   if (!y || !m) return ym;
   const date = new Date(Number(y), Number(m) - 1, 1);
@@ -73,22 +80,28 @@ export function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}-${Date.now().toString(36).slice(-4)}`;
 }
 
-export function downloadCSV(filename: string, headers: string[], rows: (string | number)[][]): void {
+export function toCSV(headers: string[], rows: (string | number)[][]): string {
   const escapeCell = (val: string | number) => {
-    const str = String(val ?? '');
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
+    let str = String(val ?? '');
+    // Text starting with = + - @ would run as a formula in Excel.
+    if (typeof val === 'string' && /^[=+\-@\t]/.test(str)) str = `'${str}`;
+    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
   };
-  const csv = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))].join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  // The BOM makes Excel read ₹ and Hindi text correctly.
+  return '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCell).join(',')).join('\r\n');
+}
+
+export function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+export function timeAgo(iso: string): string {
+  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (!Number.isFinite(mins) || mins < 1) return 'Just now';
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 1440) return `${Math.floor(mins / 60)} hr ago`;
+  if (mins < 2880) return 'Yesterday';
+  return formatDisplayDate(iso.slice(0, 10));
 }
