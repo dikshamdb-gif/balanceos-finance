@@ -148,7 +148,10 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const paid = Boolean(invoice && state.transactions.some((t) => t.invoiceId === invoice.id));
   const inr = f.currency === 'INR';
-  const subtotal = round2(items.reduce((n, l) => n + (Number(l.amount) || 0), 0));
+  // The total is what the person typed. The services only share it out, and never change it.
+  const [amount, setAmount] = useState(invoice ? String(invoice.subtotal) : '');
+  const subtotal = round2(Number(amount) || 0);
+  const left = round2(subtotal - items.reduce((n, l) => n + (Number(l.amount) || 0), 0));
   const gstRate = inr ? Number(f.gst) : 0;
   const gst = round2((subtotal * gstRate) / 100);
   const tdsRate = inr ? Number(f.tds) || 0 : 0;
@@ -171,6 +174,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       onSubmit={async (e) => {
         e.preventDefault();
         if (f.gstin && !GSTIN_RE.test(f.gstin)) return pushToast("The client's GSTIN looks wrong. It has 15 characters.", 'error');
+        if (left) return pushToast(left > 0 ? `${m(left)} of the amount is not split yet. Add it to a service.` : `The services are ${m(-left)} more than the amount`, 'error');
         const client = await ensure(f.client, 'client', f.company, 'invoices');
         if (!client) return;
         const draft: InvoiceDraft = {
@@ -254,16 +258,19 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
                   <option value="USD">$ US Dollar (no GST)</option>
                 </select>
               </Field>
-              <Field label="Amount" hint={items.length > 1 ? 'Total of the split record below' : undefined}>
+              <Field label="Amount" hint="Total before GST">
                 <input
-                  readOnly={items.length > 1}
                   type="number"
                   min="0.01"
                   step="0.01"
                   required
                   placeholder="0.00"
-                  value={items.length > 1 ? subtotal : items[0].amount}
-                  onChange={(e) => setItems([{ ...items[0], amount: e.target.value }])}
+                  value={amount}
+                  onChange={(e) => {
+                    // A single service that still holds the whole amount keeps following it.
+                    if (items.length === 1 && items[0].amount === amount) setItems([{ ...items[0], amount: e.target.value }]);
+                    setAmount(e.target.value);
+                  }}
                 />
               </Field>
               {inr && (
@@ -285,7 +292,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
           <div>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[14px] font-semibold">Split Record</h3>
-              <button type="button" className={linkBtn} onClick={() => setItems([...items, { id: uid('li'), description: '', amount: '' }])}>
+              <button type="button" className={linkBtn} onClick={() => setItems([...items, { id: uid('li'), description: '', amount: left > 0 ? String(left) : '' }])}>
                 + Add
               </button>
             </div>
@@ -302,7 +309,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
                         <input required type="number" min="0.01" step="0.01" aria-label={`Amount ${i + 1} before GST`} placeholder="0.00" value={l.amount} onChange={(e) => edit({ amount: e.target.value })} className={inputCls} />
                       </td>
                       <td className="w-[70px] text-right">
-                        <button type="button" aria-label={`Remove service ${i + 1}`} disabled={items.length === 1} onClick={() => setItems(items.filter((_, k) => k !== i))} className="text-[#475569] hover:text-[#b91c1c] disabled:opacity-40">
+                        <button type="button" aria-label={`Remove service ${i + 1}`} disabled={items.length === 1} onClick={() => setItems(items.filter((_, k) => k !== i).map((x, _, rest) => (rest.length === 1 ? { ...x, amount } : x)))} className="text-[#475569] hover:text-[#b91c1c] disabled:opacity-40">
                           <Icon name="delete" />
                         </button>
                       </td>
@@ -311,6 +318,14 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
                 })}
               </Table>
             </div>
+            {(items.length > 1 || left !== 0) && (
+              <p role="status" className={`mt-2 flex flex-wrap justify-between gap-2 text-[12px] font-medium ${left > 0 ? 'text-[#b45309]' : left < 0 ? 'text-[#b91c1c]' : 'text-[#15803d]'}`}>
+                <span>
+                  Split {m(round2(subtotal - left))} of {m(subtotal)}
+                </span>
+                <span>{left > 0 ? `${m(left)} left to split` : left < 0 ? `${m(-left)} too much` : 'Fully split'}</span>
+              </p>
+            )}
           </div>
           <LinkTable links={links} onAdd={() => setLinking(true)} onRemove={(id) => setLinks(links.filter((l) => l.id !== id))} />
           <Field label="Remarks">
