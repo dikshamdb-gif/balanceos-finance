@@ -3,7 +3,7 @@ import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
-import { facilityLeft, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
+import { detach, facilityLeft, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
 import type {
@@ -169,6 +169,8 @@ interface FinanceContextValue {
   /** Takes the category of a bank line back; it waits under Incomplete again. */
   uncategorizeTransaction: (txnId: string) => boolean;
   updateTransaction: (txnId: string, patch: TransactionPatch) => boolean;
+  /** Saves an entry as another type (or against another loan or partner): the old record goes, the right one is made. */
+  reclassifyTransaction: (txnId: string, patch: TransactionPatch, choice: BankChoice) => boolean;
   deleteTransactions: (txnIds: string[]) => boolean;
   importStatementRows: (companyId: string, accountId: string, rows: Array<StatementRow & { choice: BankChoice }>) => boolean;
 
@@ -1006,6 +1008,46 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return audit({ ...base, transactions: [line, ...(t.mirror ? [t.mirror] : []), ...base.transactions] }, 'Transactions', 'Category removed', `${t.txnCode}, ${formatINR(t.amount)}.`);
     }, 'Moved to Incomplete. Choose the right category there.', 'info');
 
+  const reclassifyTransaction: FinanceContextValue['reclassifyTransaction'] = (id, p, choice) => {
+    const kind = KINDS[choice.kind];
+    return change('transactions', (s) => {
+      const t = s.transactions.find((x) => x.id === id);
+      if (!t) return 'That entry no longer exists';
+      if (!can(PAGE_PERMISSION[kind.page])) return `Your role can not record ${kind.label}`;
+      if (!isDate(p.date)) return 'Enter a date';
+      const amount = cleanAmount(p.amount);
+      if (!(amount > 0)) return 'Enter an amount above zero';
+      const acc = s.accounts.find((a) => a.id === p.accountId);
+      if (!acc) return 'Choose an account';
+      if (acc.type === 'Corporate Card' && choice.kind !== 'expense') return 'Choose a bank or cash account';
+      const tds = kind.extra === 'gst' ? cleanAmount(p.tdsAmount) : 0;
+      if (tds < 0) return 'TDS can not be negative';
+      const base = detach(s, t);
+      if (typeof base === 'string') return base;
+      const companyId = p.accountId === t.accountId && !t.toAccountId ? t.companyId : acc.companyId || t.companyId;
+      const line = { id, date: p.date, companyId, accountId: p.accountId, amount, remarks: p.remarks.trim(), utr: p.utr.trim() };
+      const out = applyCategory(base, line, kind.extra === 'gst' ? { ...choice, extra: String(choice.invoiceId ? tds : p.gstRate) } : choice);
+      if (typeof out === 'string') return out;
+      const mirror = kind.pick === 'account' || kind.pick === 'other-company' ? mirrorOf(base, choice.target, kind.dir, amount, p.date, id) : undefined;
+      const next: Transaction = {
+        ...line,
+        txnCode: t.txnCode,
+        seq: t.seq,
+        importKey: t.importKey,
+        bank: t.bank || (t.incomplete ? { accountId: t.accountId, dir: t.type === 'Income' ? 'in' : 'out' } : undefined),
+        attachmentName: p.attachmentName,
+        attachmentId: p.attachmentId,
+        ...out.patch,
+        ...(kind.extra === 'gst' && !choice.invoiceId ? { tdsAmount: tds || undefined, gstAmount: gstInside(amount + tds, p.gstRate) } : {}),
+        mirror,
+        updatedBy: s.currentUser.name,
+      };
+      const paid = s.withdrawals.find((w) => w.id === t.withdrawalId);
+      const withdrawals = paid ? out.base.withdrawals.map((w) => (w.id === next.withdrawalId ? { ...w, withdrawalType: paid.withdrawalType } : w)) : out.base.withdrawals;
+      return audit({ ...out.base, withdrawals, transactions: [next, ...base.transactions.filter((x) => x.id !== mirror?.id)] }, 'Transactions', 'Entry type changed', `${t.txnCode}: ${t.type} → ${kind.label}, ${next.party}, ${formatINR(amount)}.`);
+    }, kind.saved);
+  };
+
   const updateTransaction: FinanceContextValue['updateTransaction'] = (id, p) =>
     change('transactions', (s) => {
       const t = s.transactions.find((x) => x.id === id);
@@ -1589,6 +1631,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addTransfer,
         categorizeTransaction,
         uncategorizeTransaction,
+        reclassifyTransaction,
         updateTransaction,
         deleteTransactions,
         importStatementRows,

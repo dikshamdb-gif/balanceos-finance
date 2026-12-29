@@ -1,5 +1,5 @@
 import type { AppState, BorrowLendFacility, FolderItem, PageId, Transaction } from '../types/finance';
-import { round2 } from './ledger';
+import { cashLegs, derive, round2 } from './ledger';
 import type { PartyKind } from './parties';
 
 /** Everything a bank line can turn out to be. The direction is which way money moved in that bank account. */
@@ -135,4 +135,54 @@ export function alreadyBooked(list: Transaction[], legs: (t: Transaction) => Arr
       days(t.date, line.date) <= (t.type === 'Transfer' || t.type === 'Inter-Company' ? 3 : 0) &&
       legs(t).some((l) => l.accountId === line.accountId && l.direction === line.dir && l.amount === line.amount)
   );
+}
+
+/** What an entry is now, in the same words the category list uses. */
+export function kindOf(t: Transaction): BankKind {
+  const opens = t.facilityAction === 'create';
+  switch (t.type) {
+    case 'Income':
+      return 'income';
+    case 'Transfer':
+      return 'transfer-out';
+    case 'Partner Withdraw':
+      return 'withdraw';
+    case 'Employee Loan':
+      return t.loanAction === 'disburse' ? 'employee-new' : 'employee-back';
+    case 'Borrow':
+      return opens ? 'borrow-new' : 'borrow-repay';
+    case 'Lend':
+      return opens ? 'lend-new' : 'lend-back';
+    case 'Inter-Company':
+      return opens ? 'inter-new-out' : 'inter-repay-out';
+    default:
+      return 'expense';
+  }
+}
+
+/** Entries that only make sense because this one opened the loan. */
+export const dependentsOf = (list: Transaction[], t: Transaction): Transaction[] =>
+  t.facilityAction === 'create' ? list.filter((x) => x.id !== t.id && x.facilityId === t.facilityId) : t.loanAction === 'disburse' ? list.filter((x) => x.id !== t.id && x.loanId === t.loanId) : [];
+
+/** The books without this entry and what it opened. Entries of a loan that disappears wait under Incomplete: their money still moved. */
+export function detach(s: AppState, t: Transaction): AppState | string {
+  const linked = dependentsOf(s.transactions, t);
+  const stuck = linked.filter((x) => x.type === 'Inter-Company');
+  if (stuck.length) return `Change or delete ${stuck.map((x) => x.txnCode).join(', ')} first: ${stuck.length > 1 ? 'they settle' : 'it settles'} this inter-company entry`;
+  const ids = new Set(linked.map((x) => x.id));
+  const rest = s.transactions
+    .filter((x) => x.id !== t.id)
+    .map((x): Transaction => {
+      if (!ids.has(x.id)) return x;
+      const into = cashLegs(x)[0]?.direction === 'in';
+      const { id, txnCode, date, companyId, remarks, accountId, amount, utr, updatedBy, importKey, attachmentName, attachmentId, seq } = x;
+      return { id, txnCode, date, companyId, remarks, accountId, amount, utr, updatedBy, importKey, attachmentName, attachmentId, seq, type: into ? 'Income' : 'Expense', party: '', incomplete: true, draftKind: into ? 'income' : 'expense' };
+    });
+  return derive({
+    ...s,
+    transactions: t.mirror ? [t.mirror, ...rest] : rest,
+    facilities: t.facilityAction === 'create' ? s.facilities.filter((f) => f.id !== t.facilityId) : s.facilities,
+    employeeLoans: t.loanAction === 'disburse' ? s.employeeLoans.filter((l) => l.id !== t.loanId) : s.employeeLoans,
+    withdrawals: t.withdrawalId ? s.withdrawals.filter((w) => w.id !== t.withdrawalId) : s.withdrawals,
+  });
 }

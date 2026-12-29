@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE } from '../src/data/seedData';
 import { addMonths, bankAfterTds, derive, gstInside, gstSplit } from '../src/lib/ledger';
 import { cashFlow, profitAndLoss, taxEntries } from '../src/lib/reports';
-import { suggest } from '../src/lib/categorize';
+import { detach, suggest } from '../src/lib/categorize';
 import { detectColumns, importKey, parseDelimited, readRows } from '../src/lib/statement';
 
 const read = (csv: string) => {
@@ -103,5 +103,19 @@ describe('bank line categories', () => {
     expect(kind('BANK SERVICE CHARGE', 'out')).toBe('expense');
     expect(kind('INWARD REMITTANCE / USD invoice', 'in')).toBe('income');
     expect(kind('Partner withdrawal', 'in')).toBe('income');
+  });
+});
+
+describe('changing the type of an entry', () => {
+  it('taking an entry out keeps the money of what was linked to it', () => {
+    for (const t of INITIAL_STATE.transactions) {
+      const out = detach(INITIAL_STATE, t);
+      if (typeof out === 'string') {
+        expect(t.type).toBe('Inter-Company');
+        continue;
+      }
+      const alone = derive({ ...INITIAL_STATE, transactions: INITIAL_STATE.transactions.filter((x) => x.id !== t.id) });
+      expect(out.accounts.map((a) => a.balance)).toEqual(alone.accounts.map((a) => a.balance));
+    }
   });
 });

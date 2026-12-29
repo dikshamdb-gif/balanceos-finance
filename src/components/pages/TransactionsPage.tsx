@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
-import { KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
+import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
 import type { BorrowLendNature, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
-import { ExtraCell, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
+import { ExtraCell, KindOptions, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
@@ -99,40 +99,85 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
 };
 
 const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone }) => {
-  const { state, updateTransaction } = useFinance();
+  const { state, updateTransaction, reclassifyTransaction } = useFinance();
+  const settle = useSettleParty();
   const { ensure } = useParties();
   const inv = t.type === 'Income' && t.currency !== 'USD' ? state.invoices.find((i) => i.id === t.invoiceId) : undefined;
   // What the invoice needs without this receipt.
   const due = inv ? round2(inv.totalAmount - inv.paidAmount + t.amount + (t.tdsAmount || 0)) : 0;
-  const plain = t.type === 'Income' || t.type === 'Expense';
-  const two = t.type === 'Transfer' || t.type === 'Inter-Company';
+  const was = kindOf(t);
+  /** The loan or partner this entry is booked against can be corrected without changing the type. */
+  const relink = ['borrow-repay', 'lend-back', 'employee-back', 'withdraw'].includes(was);
+  const first: BankChoice = { ...startChoice(was), target: relink ? t.facilityId || t.loanId || t.partnerId || '' : '', extra: relink ? String(t.interestComponent || '') : '' };
+  const [c, setC] = useState(first);
+  const moved = c.kind !== was;
+  const changed = moved || c.target !== first.target || c.extra !== first.extra;
+  const books = useMemo(() => detach(state, t), [state, t]);
+  const linked = moved ? dependentsOf(state.transactions, t) : [];
+  const opened = moved ? state.facilities.find((x) => t.facilityAction === 'create' && x.id === t.facilityId)?.code || state.employeeLoans.find((x) => t.loanAction === 'disburse' && x.id === t.loanId)?.code : undefined;
+  const plain = c.kind === 'income' || c.kind === 'expense';
+  const two = !moved && (t.type === 'Transfer' || t.type === 'Inter-Company');
   const [f, setF] = useState({ date: t.date, party: t.party, account: t.accountId, to: t.toAccountId || '', amount: String(t.amount), gst: String((t.gstInclusive && t.gstRate) || ''), tds: String(t.tdsAmount || ''), utr: t.utr || '', remarks: t.remarks });
   const [file, setFile] = useState<Attachment | null>(t.attachmentName ? { name: t.attachmentName, id: t.attachmentId } : null);
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const retype = (kind: BankKind) => {
+    if (kind === was) {
+      setC(first);
+      set({ account: t.accountId, remarks: t.remarks });
+      return;
+    }
+    const into = KINDS[kind].dir === 'in';
+    const own = t.bank?.accountId || (into && t.toAccountId) || t.accountId;
+    const card = kind !== 'expense' && state.accounts.find((a) => a.id === own)?.type === 'Corporate Card';
+    setC({ ...startChoice(kind), party: KINDS[kind].party && !t.toAccountId ? c.party || t.party : '' });
+    // The loan's code was put in front of the note; it means nothing once the entry is something else.
+    set({ account: card ? '' : own, remarks: t.remarks.replace(/^(BL|LN)-\d+ — /, '') });
+  };
+  const cat = { value: c, onChange: setC, accountId: f.account, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
+  const k = KINDS[c.kind];
+  const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
   return (
     <form
       className="space-y-4"
       onSubmit={async (e) => {
         e.preventDefault();
         const gst = Number(f.gst) || 0;
+        const fields = { date: f.date, remarks: f.remarks, accountId: f.account, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id };
+        if (changed) {
+          const choice = await settle(c);
+          if (choice && reclassifyTransaction(t.id, { ...fields, party: choice.party }, choice)) onDone();
+          return;
+        }
         const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor') : f.party;
         if (!party) return;
-        if (updateTransaction(t.id, { date: f.date, party, remarks: f.remarks, accountId: f.account, toAccountId: f.to || undefined, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id })) onDone();
+        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined })) onDone();
       }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Transaction Date">
           <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
         </Field>
-        <Field label="Vendor / Party">
-          <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
+        <Field label="Type">
+          <select value={c.kind} onChange={(e) => retype(e.target.value as BankKind)}>
+            <KindOptions dir={t.bank?.dir || KINDS[was].dir} />
+          </select>
         </Field>
-        <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
+        {moved || relink ? (
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-[12px] font-medium">{targetLabel}</p>
+            <TargetCell {...cat} />
+          </div>
+        ) : (
+          <Field label="Vendor / Party">
+            <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
+          </Field>
+        )}
+        <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
           <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
         <Field label={two ? 'From Account' : 'Account'}>
           <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions only={(a) => a.type !== 'Corporate Card' || t.type === 'Expense'} />
+            <AccountOptions only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
           </select>
         </Field>
         {two && (
@@ -142,24 +187,38 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             </select>
           </Field>
         )}
-        {plain && t.currency !== 'USD' && (
+        {(k.extra === 'interest' || (moved && k.extra === 'months')) && (
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-[12px] font-medium">{k.extra === 'interest' ? 'Interest Part (₹)' : 'Tenure (Months)'}</p>
+            <ExtraCell {...cat} />
+          </div>
+        )}
+        {plain && (moved || t.currency !== 'USD') && (
           <>
-            <Field label="Inclusive GST (%)">
-              <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
-            </Field>
+            {!c.invoiceId && (
+              <Field label="Inclusive GST (%)">
+                <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
+              </Field>
+            )}
             <Field label="TDS (₹)">
-              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, Number(f.tds) || 0, Number(e.target.value) || 0)) } : {}) })} />
+              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv && !moved ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, Number(f.tds) || 0, Number(e.target.value) || 0)) } : {}) })} />
             </Field>
           </>
         )}
-        <Field label="UTR / Bank Ref" className={plain && t.currency !== 'USD' ? 'sm:col-span-2' : ''}>
+        <Field label="UTR / Bank Ref" className="sm:col-span-2">
           <input value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
         </Field>
         <Field label="Narration / Notes" className="sm:col-span-2">
           <textarea rows={2} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
         </Field>
       </div>
-      {inv && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={Number(f.tds) || 0} onFix={(n) => set({ amount: String(n) })} />}
+      {moved && t.bank && KINDS[c.kind].dir !== t.bank.dir && <p className="rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">The bank statement shows money {t.bank.dir === 'in' ? 'coming in' : 'going out'} for this entry.</p>}
+      {opened && (
+        <p role="status" className="rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">
+          {typeof books === 'string' ? `${books}.` : `${opened} was opened by this entry and will be removed.${linked.length ? ` ${linked.map((x) => x.txnCode).join(', ')} will move to Incomplete, so you can choose the right type there too.` : ''}`}
+        </p>
+      )}
+      {inv && !moved && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={Number(f.tds) || 0} onFix={(n) => set({ amount: String(n) })} />}
       <AttachmentField value={file} onChange={setFile} />
       <FormFoot onCancel={onDone} />
     </form>
