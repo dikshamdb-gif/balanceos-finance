@@ -24,7 +24,7 @@ table{width:100%;border-collapse:collapse}.items th{background:#0c234b;color:#ff
 .sum{width:320px;margin:16px 0 0 auto}.sum td{padding:5px 12px}.big td{font-weight:700;font-size:16px;border-top:1px solid #0f172a}.note{margin-top:32px;color:#475569}</style></head><body>
 <div class="top"><div><h2>${esc(company?.legalName || '')}</h2><div class="m">${esc([company?.address, company?.state].filter(Boolean).join('\n'))}${company?.gstin ? `\nGSTIN ${esc(company.gstin)}` : ''}${company?.pan ? `\nPAN ${esc(company.pan)}` : ''}</div></div>
 <div class="r"><h1>${inv.gstEnabled ? 'Tax Invoice' : 'Invoice'}</h1><div>${esc(inv.invoiceNo)}</div></div></div>
-<div class="meta"><div><b>Bill to</b><br>${esc(inv.client)}<div class="m">${esc(inv.clientAddress || '')}${inv.clientGstin ? `\nGSTIN ${esc(inv.clientGstin)}` : ''}</div></div><div class="r">Date: ${formatDisplayDate(inv.date)}<br>Due: ${formatDisplayDate(inv.dueDate)}</div></div>
+<div class="meta"><div><b>Bill to</b><br>${esc(inv.client)}<div class="m">${esc(inv.clientAddress || '')}${inv.clientGstin ? `\nGSTIN ${esc(inv.clientGstin)}` : ''}</div></div><div class="r">Invoice date: ${formatDisplayDate(inv.date)}<br>Due: ${formatDisplayDate(inv.dueDate)}</div></div>
 <table class="items"><thead><tr><th>Description</th><th>Amount</th></tr></thead><tbody>${inv.lineItems.map((l) => `<tr><td>${esc(l.description)}</td><td>${m(l.amount)}</td></tr>`).join('')}</tbody></table>
 <table class="sum">${totals}</table>
 ${inv.notes ? `<p class="note">${esc(inv.notes)}</p>` : ''}${inv.paymentLinks.filter((p) => p.status === 'Active').map((p) => `<p class="note">Pay online: ${esc(p.url)}</p>`).join('')}

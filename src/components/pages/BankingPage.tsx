@@ -275,7 +275,7 @@ export const BankingPage: React.FC = () => {
             </>
           }
         >
-          <button type="button" className={plainBtn} onClick={() => exportCsv(`statement-${acc.displayName.replace(/\W+/g, '-')}`, ['Date', 'Code', 'Party', 'Details', 'Reference', 'Change', 'Balance'], shown.map((l) => [l.t.date, l.t.txnCode, l.t.party, l.t.remarks, l.t.utr || '', l.effect, l.after]))}>
+          <button type="button" className={plainBtn} onClick={() => exportCsv(`statement-${acc.displayName.replace(/\W+/g, '-')}`, ['Txn Date', 'Code', 'Party', 'Details', 'Reference', 'Change', 'Balance'], shown.map((l) => [l.t.date, l.t.txnCode, l.t.party, l.t.remarks, l.t.utr || '', l.effect, l.after]))}>
             Export
           </button>
           <button type="button" className={primaryBtn} onClick={() => pay(acc)}>
@@ -294,7 +294,7 @@ export const BankingPage: React.FC = () => {
           <SearchBox label="Search this account" value={find} onChange={setFind} />
           <MonthPager value={period} onChange={setPeriod} />
         </div>
-        <Table className={card} heads={['Date & Voucher', 'Party / Vendor', 'Description', isCard ? 'Used after>' : 'Balance>', 'Amount>']} empty={!shown.length && <EmptyState title="No entries here" text="Try another month or search." />}>
+        <Table className={card} heads={['Txn Date & Voucher', 'Party / Vendor', 'Description', isCard ? 'Used after>' : 'Balance>', 'Amount>']} empty={!shown.length && <EmptyState title="No entries here" text="Try another month or search." />}>
           {shown.map(({ t, effect, after }) => {
             const good = isCard ? effect < 0 : effect > 0;
             return (

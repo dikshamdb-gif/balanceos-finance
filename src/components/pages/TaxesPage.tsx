@@ -60,12 +60,12 @@ export const TaxesPage: React.FC<{ onOpenInvoice: (id: string) => void }> = ({ o
           <div className="flex flex-wrap gap-2">
             <FilterSelect label="Category" value={kind} onChange={setKind} options={[['all', 'All Category'], ...(Object.entries(NAME) as Array<[string, string]>)]} />
             <MonthPager value={period} onChange={setPeriod} />
-            <button type="button" aria-label="Export tax entries" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('tax-register', ['Date', 'Document', 'Party', 'Tax', 'Rate %', 'Taxable value', 'Tax amount'], rows.map((e) => [e.date, e.code, e.party, e.kind, e.rate, e.taxable, e.tax]))}>
+            <button type="button" aria-label="Export tax entries" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('tax-register', ['Txn / Invoice Date', 'Document', 'Party', 'Tax', 'Rate %', 'Taxable value', 'Tax amount'], rows.map((e) => [e.date, e.code, e.party, e.kind, e.rate, e.taxable, e.tax]))}>
               <Download className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <Table heads={['Date / TXN', 'Party & Description', 'Category', 'Base Amount>', 'GST>', 'TDS>', 'Total>']} empty={!rows.length && <EmptyState title="No tax entries here" text="GST and TDS appear when an invoice, income or expense includes them." />}>
+        <Table heads={['Txn / Invoice Date', 'Party & Description', 'Category', 'Base Amount>', 'GST>', 'TDS>', 'Total>']} empty={!rows.length && <EmptyState title="No tax entries here" text="GST and TDS appear when an invoice, income or expense includes them." />}>
           {paged.shown.map((e) => (
             <tr
               key={e.id}

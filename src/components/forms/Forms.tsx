@@ -634,7 +634,7 @@ export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: Re
     </Field>
   );
   const date = (
-    <Field label={page ? 'Date' : 'Recovery Date'}>
+    <Field label={page ? 'Transaction Date' : 'Recovery Date'}>
       <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
     </Field>
   );
@@ -728,7 +728,7 @@ export const WithdrawForm: React.FC<FormProps & { partnerId?: string }> = ({ onD
           <AccountOptions only={notCard} company={f.company} />
         </select>
       </Field>
-      <Field label="Date">
+      <Field label="Transaction Date">
         <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
       </Field>
     </>

@@ -143,7 +143,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
             <h3 className="text-[14px] font-semibold">{w.history}</h3>
             <span className="text-[12px] text-[#475569]">{f.events.length} entries</span>
           </div>
-          <Table heads={['Date & Ref', 'Account', 'Amount', 'Balance Left', 'Remarks', 'Type>']}>
+          <Table heads={['Txn Date & Ref', 'Account', 'Amount', 'Balance Left', 'Remarks', 'Type>']}>
             {history.map((e) => (
               <tr
                 key={e.id}

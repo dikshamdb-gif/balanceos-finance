@@ -123,7 +123,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
         />
         <div className={`${card} overflow-hidden`}>
           <h3 className="px-4 py-4 text-[14px] font-semibold">Repayment History & Payroll Recovery</h3>
-          <Table heads={['Date & Ref', 'Channel', 'Account', 'Remarks', 'Balance Left', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
+          <Table heads={['Txn Date & Ref', 'Channel', 'Account', 'Remarks', 'Balance Left', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
             {events.map((e) => (
               <tr
                 key={e.id}

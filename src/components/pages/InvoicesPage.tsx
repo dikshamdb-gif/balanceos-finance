@@ -37,7 +37,7 @@ const LinkModal: React.FC<{ onClose: () => void; onAdd: (l: Omit<InvoicePaymentL
           <input type="url" required pattern="https://.+" title="Starts with https://" placeholder="https://rzp.io/..." value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
         </Field>
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Date">
+          <Field label="Added Date">
             <input type="date" required value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
           </Field>
           <Field label="Valid for (days)">
@@ -226,7 +226,7 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
             }}
           />
         </Field>
-              <Field label="Date">
+              <Field label="Invoice Date">
                 <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value, ...(e.target.value && !invoice ? { due: addDays(e.target.value, cfg.defaultPaymentTermsDays) } : {}) })} />
               </Field>
               <Field label={`Due Date${terms > 0 ? ` (${terms} Days)` : ''}`}>
@@ -585,7 +585,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
         <div className="grid items-start gap-6 xl:grid-cols-[1fr_300px]">
           <div className="min-w-0 space-y-6">
             <Section title="Invoice Info">
-              <Facts items={[['Client', inv.client], ['Client GSTIN', inv.clientGstin], ['Billed By', company?.name], ['Currency', inv.currency], ['Date', formatDisplayDate(inv.date)], ['Due Date', formatDisplayDate(inv.dueDate)], ['Client Address', inv.clientAddress], ['Remarks', inv.notes]]} />
+              <Facts items={[['Client', inv.client], ['Client GSTIN', inv.clientGstin], ['Billed By', company?.name], ['Currency', inv.currency], ['Invoice Date', formatDisplayDate(inv.date)], ['Due Date', formatDisplayDate(inv.dueDate)], ['Client Address', inv.clientAddress], ['Remarks', inv.notes]]} />
             </Section>
             <Section title="Split Record">
               <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
@@ -601,7 +601,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
             </Section>
             <Section title="Payments Received">
               <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
-                <Table heads={['Date', 'Account', 'UTR / REF', 'TDS>', 'Amount>']}>
+                <Table heads={['Txn Date', 'Account', 'UTR / REF', 'TDS>', 'Amount>']}>
                   {payments.map((t) => (
                     <tr
                       key={t.id}
@@ -667,7 +667,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
         <button type="button" aria-label="Invoice settings" title="Invoice settings" onClick={() => setView({ kind: 'settings' })} className={`${plainBtn} !px-2.5`}>
           <Settings className="h-4 w-4" />
         </button>
-        <button type="button" aria-label="Export invoices" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('invoices', ['Invoice', 'Date', 'Due', 'Client', 'Client GSTIN', 'Currency', 'Subtotal', 'GST', 'Total', 'Received', 'Due amount', 'Status'], rows.map((i) => [i.invoiceNo, i.date, i.dueDate, i.client, i.clientGstin || '', i.currency, i.subtotal, i.gstAmount, i.totalAmount, i.paidAmount, invoiceDue(i), i.status]))}>
+        <button type="button" aria-label="Export invoices" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('invoices', ['Invoice', 'Invoice Date', 'Due Date', 'Client', 'Client GSTIN', 'Currency', 'Subtotal', 'GST', 'Total', 'Received', 'Due amount', 'Status'], rows.map((i) => [i.invoiceNo, i.date, i.dueDate, i.client, i.clientGstin || '', i.currency, i.subtotal, i.gstAmount, i.totalAmount, i.paidAmount, invoiceDue(i), i.status]))}>
           <Download className="h-4 w-4" />
         </button>
         <button type="button" onClick={() => setView({ kind: 'pay' })} className={plainBtn}>

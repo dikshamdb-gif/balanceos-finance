@@ -291,7 +291,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
               <AccountOptions company={f.company} only={(a) => a.type !== 'Corporate Card'} />
             </select>
           </Field>
-          <Field label="Date">
+          <Field label="Transaction Date">
             <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
           </Field>
         </div>

@@ -655,7 +655,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
             <table className="w-full text-left text-[14px] tabular-nums">
               <thead>
                 <tr className="text-[11px] text-[#475569] [&>th]:whitespace-nowrap [&>th]:pb-2 [&>th]:pr-6 [&>th]:font-semibold">
-                  <th>DATE</th>
+                  <th>TXN DATE</th>
                   <th>FOLDER / CATEGORY</th>
                   <th>DESCRIPTION</th>
                   <th>ACCOUNT</th>

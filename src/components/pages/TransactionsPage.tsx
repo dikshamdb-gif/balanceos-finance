@@ -278,7 +278,7 @@ const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () =>
   const plain = t.type === 'Income' || t.type === 'Expense';
   const label = plain ? (t.type === 'Income' ? 'Income Received' : 'Expense Paid') : t.type;
   const facts: Array<[string, React.ReactNode]> = [
-    [t.type === 'Transfer' ? 'Transfer Date' : t.loanAction === 'disburse' ? 'Disbursed On' : 'Date', formatDisplayDate(t.date)],
+    [t.type === 'Transfer' ? 'Transfer Date' : t.loanAction === 'disburse' ? 'Disbursed On' : 'Transaction Date', formatDisplayDate(t.date)],
     ...(t.toAccountId
       ? ([
           ['From Account', account(t.accountId)],
@@ -378,7 +378,7 @@ const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () =>
               </tr>
             </Table>
           ) : (
-            <Table heads={['Date', 'Account', 'UTR / REF', 'Remarks', 'Amount>']}>
+            <Table heads={['Txn Date', 'Account', 'UTR / REF', 'Remarks', 'Amount>']}>
               {(t.toAccountId && !fac ? [t.accountId, t.toAccountId] : [null]).flatMap((leg, i) =>
                 linked.map((x) => (
                   <tr key={`${x.id}${i}`} className={x.id === t.id && linked.length > 1 ? 'bg-[#f8fafc]' : ''}>
@@ -593,7 +593,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
             >
               <FileUp className="h-4 w-4" /> Import
             </button>
-            <button type="button" className={`${plainBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => exportCsv('transactions', ['Txn ID', 'Date', 'Type', 'Party / Vendor', 'Remarks', 'Account', 'To Account', 'Amount', 'GST', 'TDS', 'UTR'], rows.map((t) => [t.txnCode, t.date, t.type, t.party, t.remarks, accountOf(t.accountId), accountOf(t.toAccountId), t.amount, t.gstAmount || 0, t.tdsAmount || 0, t.utr || '']))}>
+            <button type="button" className={`${plainBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => exportCsv('transactions', ['Txn ID', 'Txn Date', 'Type', 'Party / Vendor', 'Remarks', 'Account', 'To Account', 'Amount', 'GST', 'TDS', 'UTR'], rows.map((t) => [t.txnCode, t.date, t.type, t.party, t.remarks, accountOf(t.accountId), accountOf(t.toAccountId), t.amount, t.gstAmount || 0, t.tdsAmount || 0, t.utr || '']))}>
               <Download className="h-4 w-4" /> Export
             </button>
             <button type="button" className={`${primaryBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => startEntry('expense')}>
@@ -617,7 +617,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
 
         {tab === 'incomplete' ? (
           <>
-            <Table heads={['Date & Txn ID', 'Type', 'Party / Category', 'GST / Months', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
+            <Table heads={['Txn Date & ID', 'Type', 'Party / Category', 'GST / Months', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
               {shown.map((t) => (
                 <FinishRow key={t.id} t={t} />
               ))}
@@ -630,7 +630,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
             <EmptyState title="No transactions yet" text="Add an income or expense, or import your bank statement." action={{ label: 'Add New', onClick: () => startEntry('expense') }} />
           )
         ) : (
-          <Table heads={[<input key="all" type="checkbox" aria-label="Select this page" checked={allPicked} onChange={() => setPicked(allPicked ? [] : shown.map((t) => t.id))} className={round} />, 'Date & Txn ID', 'Party / Vendor', 'Remarks', 'Account', 'Type', 'Amount>', 'Action>']}>
+          <Table heads={[<input key="all" type="checkbox" aria-label="Select this page" checked={allPicked} onChange={() => setPicked(allPicked ? [] : shown.map((t) => t.id))} className={round} />, 'Txn Date & ID', 'Party / Vendor', 'Remarks', 'Account', 'Type', 'Amount>', 'Action>']}>
             {shown.map((t) => (
               <tr key={t.id} onClick={() => setSelectedTxnId(t.id)} className="cursor-pointer hover:bg-[#f8fafc] [&>td]:px-4 [&>td]:py-2.5">
                 <td className="w-12" onClick={(e) => e.stopPropagation()}>

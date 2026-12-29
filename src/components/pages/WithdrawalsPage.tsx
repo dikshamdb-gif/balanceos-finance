@@ -83,7 +83,7 @@ export const WithdrawalsPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const table = (
     <Table
       className={card}
-      heads={['Date & Ref', 'Partner', 'Account', 'Type', 'Remarks', 'Amount>']}
+      heads={['Txn Date & Ref', 'Partner', 'Account', 'Type', 'Remarks', 'Amount>']}
       empty={!rows.length && <EmptyState title="No withdrawals here" text="Change the filters, or record one with Withdraw." />}
     >
       {rows.map((w) => (
