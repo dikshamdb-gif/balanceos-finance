@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
 import { isOffered } from '../../lib/features';
-import { useFinance } from '../../context/FinanceContext';
+import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
-import type { BorrowLendNature, Transaction, TransactionType } from '../../types/finance';
-import { currentMonthISO, formatDisplayDate, formatINR, formatUSD } from '../../utils/format';
+import type { AppState, BorrowLendNature, RecordPage, Transaction, TransactionType } from '../../types/finance';
+import { currentMonthISO, formatDisplayDate, formatINR, formatMoney, formatMonthLabel, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
 import { ExtraCell, KindOptions, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
 import { ImportWizard } from '../forms/ImportWizard';
-import { Badge, toneForTxnType } from '../ui/Badge';
+import { Badge, toneForStatus, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
@@ -231,12 +231,46 @@ const deleteText = (list: Transaction[]) => {
   return `Account balances are put back.${list.some((t) => t.invoiceId) ? ' The invoice becomes due again.' : ''}${linked ? ' The loan and all its entries go too.' : ''} This can not be undone.`;
 };
 
-const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; onEdit: () => void; onDelete: () => void; onRecategorize: () => void }> = ({ t, onOpenInvoice, onEdit, onDelete, onRecategorize }) => {
-  const { state, setSelectedTxnId } = useFinance();
+type OpenRecord = (page: RecordPage, id: string) => void;
+const RefLink: React.FC<{ open: () => void; children: React.ReactNode }> = ({ open, children }) => (
+  <button type="button" onClick={open} className="text-left font-medium text-[#004cb6] hover:underline">
+    {children}
+  </button>
+);
+
+/** The invoice, loan or withdrawal an entry belongs to. */
+function linkedRecord(s: AppState, t: Transaction): { page: RecordPage; id: string; code: string; title: string; status: string; facts: Array<[string, string]> } | null {
+  const inv = s.invoices.find((i) => i.id === t.invoiceId);
+  if (inv) {
+    const m = (n: number) => formatMoney(n, inv.currency);
+    return { page: 'invoices', id: inv.id, code: inv.invoiceNo, title: 'Linked Invoice', status: inv.status, facts: [['Client', inv.client], ['Due Date', formatDisplayDate(inv.dueDate)], ['Invoice Total', m(inv.totalAmount)], ['Received', m(inv.paidAmount)], ['Remaining', m(Math.max(0, inv.totalAmount - inv.paidAmount))]] };
+  }
+  const f = s.facilities.find((x) => x.id === t.facilityId);
+  if (f) {
+    const inter = f.nature === 'Inter-Company';
+    return { page: 'borrow-lend', id: f.id, code: f.code, title: `Linked ${inter ? 'Inter-Company Record' : f.nature}`, status: f.status, facts: [[inter ? 'Companies' : f.nature === 'Borrowing' ? 'Lender' : 'Borrower', f.partyName], ['Maturity Date', formatDisplayDate(f.maturityDate)], ['Principal', formatINR(f.principalAmount)], [f.nature === 'Lending' ? 'Recovered' : 'Settled', formatINR(f.settledAmount)], ['Remaining', formatINR(Math.max(0, f.principalAmount - f.settledAmount))]] };
+  }
+  const l = s.employeeLoans.find((x) => x.id === t.loanId);
+  if (l) return { page: 'employee-loans', id: l.id, code: l.code, title: 'Linked Employee Loan', status: l.status, facts: [['Employee', l.employeeName], ['Closure', formatDisplayDate(l.expectedClosureDate)], ['Loan Amount', formatINR(l.principalAmount)], ['Recovered', formatINR(l.recoveredAmount)], ['Remaining', formatINR(Math.max(0, l.principalAmount - l.recoveredAmount))]] };
+  const w = s.withdrawals.find((x) => x.id === t.withdrawalId);
+  const p = w && s.partners.find((x) => x.id === w.partnerId);
+  if (w && p) {
+    const month = w.date.slice(0, 7);
+    const limit = p.monthlyLimit || s.withdrawalPolicy.globalMonthlyLimit;
+    const drawn = s.withdrawals.filter((x) => x.partnerId === p.id && x.status === 'Completed' && x.date.startsWith(month)).reduce((n, x) => n + x.amount, 0);
+    return { page: 'withdrawals', id: p.id, code: p.name, title: 'Linked Withdrawal', status: w.status, facts: [['Type', w.withdrawalType], ['Month', formatMonthLabel(month)], ['Monthly Limit', formatINR(limit)], ['Withdrawn That Month', formatINR(drawn)], ['Remaining', formatINR(Math.max(0, limit - drawn))]] };
+  }
+  return null;
+}
+
+const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () => void; onDelete: () => void; onRecategorize: () => void }> = ({ t, onOpenRecord, onEdit, onDelete, onRecategorize }) => {
+  const { state, can, setSelectedTxnId } = useFinance();
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
   const inv = state.invoices.find((i) => i.id === t.invoiceId);
   const loan = state.employeeLoans.find((l) => l.id === t.loanId);
   const fac = state.facilities.find((f) => f.id === t.facilityId);
+  const folder = state.folders.find((f) => f.id === t.folderId);
+  const ref = linkedRecord(state, t);
   const gross = t.amount + (t.tdsAmount || 0);
   const plain = t.type === 'Income' || t.type === 'Expense';
   const label = plain ? (t.type === 'Income' ? 'Income Received' : 'Expense Paid') : t.type;
@@ -252,6 +286,7 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
     ...(t.transferMode ? ([['Transfer Mode', t.transferMode]] as Array<[string, string]>) : []),
     ...(t.channel ? ([['Recovery Channel', t.channel]] as Array<[string, string]>) : []),
     ['UTR / Bank Ref', t.utr],
+    ...(folder ? ([['Folder', <RefLink key="f" open={() => onOpenRecord('folders', folder.id)}>{folder.name}</RefLink>]] as Array<[string, React.ReactNode]>) : []),
     ...(loan ? ([['Remaining Balance', formatINR(loan.principalAmount - loan.recoveredAmount)]] as Array<[string, string]>) : []),
     ...(fac
       ? ([
@@ -260,16 +295,6 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
         ] as Array<[string, string]>)
       : []),
     ...(t.exchangeRate && t.foreignAmount ? ([['Foreign Amount', `${formatUSD(t.foreignAmount)} at ₹${t.exchangeRate}`]] as Array<[string, string]>) : []),
-    ...(inv
-      ? ([
-          [
-            'Invoice',
-            <button key="i" type="button" onClick={() => onOpenInvoice(inv.id)} className="text-[#004cb6] hover:underline">
-              {inv.invoiceNo}
-            </button>,
-          ],
-        ] as Array<[string, React.ReactNode]>)
-      : []),
     ['Description & Narration', t.remarks],
   ];
   const lines: Array<[string, number]> = [
@@ -311,6 +336,29 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
         </div>
         <Facts items={facts} cols="sm:grid-cols-2 lg:grid-cols-5" />
       </Section>
+      {(ref || t.type === 'Income') && (
+        <Section title={ref ? ref.title : 'Linked Invoice'}>
+          {ref ? (
+            <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+              <Table heads={['Reference', ...ref.facts.map(([k]) => k), 'Status>']}>
+                <tr>
+                  <td className="whitespace-nowrap px-4 py-3 font-medium">{can(PAGE_PERMISSION[ref.page]) ? <RefLink open={() => onOpenRecord(ref.page, ref.id)}>{ref.code}</RefLink> : ref.code}</td>
+                  {ref.facts.map(([k, v]) => (
+                    <td key={k} className="px-4 py-3">
+                      {v}
+                    </td>
+                  ))}
+                  <td className="px-4 py-3 text-right">
+                    <Badge label={ref.status} tone={toneForStatus(ref.status)} />
+                  </td>
+                </tr>
+              </Table>
+            </div>
+          ) : (
+            <p className="text-[13px] text-[#475569]">This income is not linked to an invoice.</p>
+          )}
+        </Section>
+      )}
       <Section title={fac?.nature === 'Lending' ? 'Lending Terms & Recovery Summary' : 'Record'}>
         <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
           {plain ? (
@@ -400,7 +448,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
   );
 };
 
-export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null; onClearExternalFormMode: () => void; onOpenInvoice: (id: string) => void }> = ({ externalFormMode, onClearExternalFormMode, onOpenInvoice }) => {
+export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null; onClearExternalFormMode: () => void; onOpenRecord: OpenRecord }> = ({ externalFormMode, onClearExternalFormMode, onOpenRecord }) => {
   const { state, selectedTxnId, setSelectedTxnId, setSelectedCompanyId, deleteTransactions, uncategorizeTransaction } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
@@ -496,7 +544,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
   if (txn)
     return (
       <>
-        <Detail key={txn.id} t={txn} onOpenInvoice={onOpenInvoice} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} onRecategorize={() => recategorize(txn)} />
+        <Detail key={txn.id} t={txn} onOpenRecord={onOpenRecord} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} onRecategorize={() => recategorize(txn)} />
         {editor}
       </>
     );
@@ -595,7 +643,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
                         {t.type === 'Transfer' ? 'Internal Transfer' : t.party || 'Not categorized'}
                       </button>
                     }
-                    b={t.type === 'Transfer' ? t.party : t.invoiceId ? `${state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo}${t.tdsAmount ? ` • TDS ${formatINR(t.tdsAmount)}` : ''}` : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : undefined}
+                    b={t.type === 'Transfer' ? t.party : t.facilityId || t.loanId ? linkedRecord(state, t)?.code : t.invoiceId ? `${state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo}${t.tdsAmount ? ` • TDS ${formatINR(t.tdsAmount)}` : ''}` : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : undefined}
                   />
                 </td>
                 <td className="max-w-[260px]">

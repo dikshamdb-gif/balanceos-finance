@@ -14,6 +14,7 @@ import { TaxesPage } from './components/pages/TaxesPage';
 import { TransactionsPage, type EntryFormMode } from './components/pages/TransactionsPage';
 import { WithdrawalsPage } from './components/pages/WithdrawalsPage';
 import { ConfirmProvider, EmptyState, Toasts, plainBtn, primaryBtn } from './components/ui/Kit';
+import type { RecordPage } from './types/finance';
 import { FinanceProvider, PAGE_PERMISSION, useFinance } from './context/FinanceContext';
 
 const Router: React.FC = () => {
@@ -21,6 +22,8 @@ const Router: React.FC = () => {
   const [entryMode, setEntryMode] = useState<EntryFormMode | null>(null);
   const [newInvoice, setNewInvoice] = useState(false);
   const [invoiceId, setInvoiceId] = useState<string | null>(null);
+  const [link, setLink] = useState<{ page: RecordPage; id: string } | null>(null);
+  const clearLink = useCallback(() => setLink(null), []);
   const clearEntry = useCallback(() => setEntryMode(null), []);
   const clearNewInvoice = useCallback(() => setNewInvoice(false), []);
   const clearInvoiceId = useCallback(() => setInvoiceId(null), []);
@@ -55,6 +58,12 @@ const Router: React.FC = () => {
     setInvoiceId(id);
     setActivePage('invoices');
   };
+  const openRecord = (page: RecordPage, id: string) => {
+    if (page === 'invoices') return openInvoice(id);
+    setLink({ page, id });
+    setActivePage(page);
+  };
+  const start = (page: RecordPage) => ({ startId: link?.page === page ? link.id : null, onStarted: clearLink });
   const quickCreate = (kind: string) => {
     if (kind === 'invoice') {
       setNewInvoice(true);
@@ -75,13 +84,13 @@ const Router: React.FC = () => {
       ) : (
         <>
           {activePage === 'dashboard' && <DashboardPage onQuickCreate={quickCreate} />}
-          {activePage === 'transactions' && <TransactionsPage externalFormMode={entryMode} onClearExternalFormMode={clearEntry} onOpenInvoice={openInvoice} />}
+          {activePage === 'transactions' && <TransactionsPage externalFormMode={entryMode} onClearExternalFormMode={clearEntry} onOpenRecord={openRecord} />}
           {activePage === 'invoices' && <InvoicesPage openCreateExternal={newInvoice} onClearCreateExternal={clearNewInvoice} openId={invoiceId} onClearOpenId={clearInvoiceId} />}
-          {activePage === 'borrow-lend' && <BorrowLendPage />}
+          {activePage === 'borrow-lend' && <BorrowLendPage {...start('borrow-lend')} />}
           {activePage === 'banking' && <BankingPage />}
-          {activePage === 'folders' && <FoldersPage />}
-          {activePage === 'employee-loans' && <EmployeeLoansPage />}
-          {activePage === 'withdrawals' && <WithdrawalsPage />}
+          {activePage === 'folders' && <FoldersPage {...start('folders')} />}
+          {activePage === 'employee-loans' && <EmployeeLoansPage {...start('employee-loans')} />}
+          {activePage === 'withdrawals' && <WithdrawalsPage {...start('withdrawals')} />}
           {activePage === 'taxes' && <TaxesPage onOpenInvoice={openInvoice} />}
           {activePage === 'settings' && <SettingsPage />}
           {activePage === 'profile' && <ProfilePage key={state.currentUser.id} />}

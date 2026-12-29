@@ -1,8 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { inPeriod } from '../../lib/ledger';
-import type { PartnerProfile } from '../../types/finance';
+import type { PartnerProfile, StartAt } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR } from '../../utils/format';
 import { WithdrawForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
@@ -46,14 +46,15 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
   );
 };
 
-export const WithdrawalsPage: React.FC = () => {
+export const WithdrawalsPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const { state, isAdmin, approveWithdrawal, rejectWithdrawal, setActivePage, setSelectedTxnId } = useFinance();
   const confirm = useConfirm();
   const periods = usePeriods();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [period, setPeriod] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(startId || null);
+  useEffect(() => onStarted?.(), [onStarted]);
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState<PartnerProfile | 'new' | null>(null);
   const month = currentMonthISO();

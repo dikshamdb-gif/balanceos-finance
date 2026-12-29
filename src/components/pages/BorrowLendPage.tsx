@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Plus, Repeat } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import type { BorrowLendFacility, BorrowLendNature } from '../../types/finance';
+import type { BorrowLendFacility, BorrowLendNature, StartAt } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { FacilityEventForm, FacilityForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, Strip, Table, Tile, Toolbar, Two, card, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, Strip, Table, Tile, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
 const left = (f: BorrowLendFacility) => Math.max(0, f.principalAmount - f.settledAmount);
@@ -21,13 +22,15 @@ const WORDS = {
   'Inter-Company': { info: 'Borrowing Information', party: 'Companies', amount: 'Amount Transferred', from: 'Paid From', given: 'Total Transferred', done: 'Returned / Settled', left: 'Net Inter-Entity Balance', record: 'Record Settlement', history: 'Transfer & Settlement History' },
 };
 
-export const BorrowLendPage: React.FC = () => {
+export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const { state, deleteFacility, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [nature, setNature] = useState('all');
   const [status, setStatus] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(startId || null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => onStarted?.(), [onStarted]);
   const [creating, setCreating] = useState<BorrowLendNature | null>(null);
   const [paying, setPaying] = useState<BorrowLendFacility | null>(null);
 
@@ -56,6 +59,14 @@ export const BorrowLendPage: React.FC = () => {
       </div>
     );
 
+  if (f && editing)
+    return (
+      <div className="space-y-6">
+        <PageHead title={`Edit ${f.code}`} sub={f.partyName} onBack={() => setEditing(false)} />
+        <FacilityForm nature={f.nature} facility={f} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />
+      </div>
+    );
+
   if (f) {
     const w = WORDS[f.nature];
     const pct = Math.min(100, Math.round((f.settledAmount / Math.max(1, f.principalAmount)) * 100));
@@ -73,6 +84,9 @@ export const BorrowLendPage: React.FC = () => {
             </>
           }
         >
+          <button type="button" className={plainBtn} onClick={() => setEditing(true)}>
+            <Icon name="edit" /> Edit
+          </button>
           {f.status === 'Active' && (
             <button type="button" className={primaryBtn} onClick={() => setPaying(f)}>
               {w.record}
@@ -83,6 +97,7 @@ export const BorrowLendPage: React.FC = () => {
         <Section title={w.info}>
           <Facts
             items={[
+              ['Loan ID', f.code],
               [w.party, f.partyName],
               ['Primary Contact', f.contactPhone],
               ['Installment', formatINR(f.installmentAmount || 0)],
@@ -185,10 +200,11 @@ export const BorrowLendPage: React.FC = () => {
             </td>
             <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
               {x.status === 'Active' && (
-                <button type="button" onClick={() => setPaying(x)} className={rowBtn}>
+                <button type="button" onClick={() => setPaying(x)} className={`${rowBtn} mr-2`}>
                   Record
                 </button>
               )}
+              <RowMenu label={`Actions for ${x.code}`} items={[{ label: 'View Details', onClick: () => setOpenId(x.id) }, { label: 'Edit', onClick: () => (setOpenId(x.id), setEditing(true)) }, { label: 'Delete', danger: true, onClick: () => void remove(x) }]} />
             </td>
           </tr>
         ))}

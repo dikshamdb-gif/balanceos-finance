@@ -1,23 +1,26 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import type { EmployeeLoan } from '../../types/finance';
+import type { EmployeeLoan, StartAt } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
-import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm } from '../ui/Kit';
+import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
 const left = (l: EmployeeLoan) => Math.max(0, l.principalAmount - l.recoveredAmount);
 const tone = (s: string) => (s === 'Active' ? 'blue' : 'green');
 
-export const EmployeeLoansPage: React.FC = () => {
+export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const { state, deleteEmployeeLoan, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
   const [find, setFind] = useState('');
   const [status, setStatus] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(startId || null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => onStarted?.(), [onStarted]);
   const [adding, setAdding] = useState<'new' | 'existing' | null>(null);
   const [paying, setPaying] = useState<EmployeeLoan | null>(null);
 
@@ -54,6 +57,14 @@ export const EmployeeLoansPage: React.FC = () => {
       </div>
     );
 
+  if (l && editing)
+    return (
+      <div className="space-y-6">
+        <PageHead title={`Edit ${l.code}`} sub={l.employeeName} onBack={() => setEditing(false)} />
+        <EmployeeLoanForm loan={l} existing={!state.transactions.some((t) => t.loanId === l.id && t.loanAction === 'disburse')} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />
+      </div>
+    );
+
   if (l) {
     const w = find.trim().toLowerCase();
     const events = l.events.filter((e) => !w || `${e.channel} ${e.utr} ${e.remarks} ${e.amount}`.toLowerCase().includes(w));
@@ -61,6 +72,9 @@ export const EmployeeLoansPage: React.FC = () => {
       <div className="space-y-5">
         <PageHead title={l.employeeName} onBack={() => setOpenId(null)} chips={<Badge label={l.status} tone={tone(l.status)} />}>
           <SearchBox label="Search repayments" value={find} onChange={setFind} />
+          <button type="button" className={plainBtn} onClick={() => setEditing(true)}>
+            <Icon name="edit" /> Edit
+          </button>
           {l.status === 'Active' && (
             <button type="button" className={primaryBtn} onClick={() => setPaying(l)}>
               Record Repayment

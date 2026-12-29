@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Tags } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { folderCompanies } from '../../lib/loanEdits';
 import { cashLegs, inPeriod } from '../../lib/ledger';
-import type { FolderItem, TagItem, Transaction } from '../../types/finance';
+import type { FolderItem, StartAt, TagItem, Transaction } from '../../types/finance';
 import { formatDisplayDate, formatINR } from '../../utils/format';
 import { FolderForm } from '../forms/PartyDialog';
 import { Badge, TAG_TONE } from '../ui/Badge';
@@ -101,7 +102,7 @@ const TagManager: React.FC<{ onEdit: (t: TagItem | 'new') => void }> = ({ onEdit
 
 const isIn = (t: Transaction) => cashLegs(t)[0]?.direction === 'in';
 
-export const FoldersPage: React.FC = () => {
+export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const { state, deleteFolder, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
   const [search, setSearch] = useState('');
@@ -109,26 +110,31 @@ export const FoldersPage: React.FC = () => {
   const [find, setFind] = useState('');
   const [period, setPeriod] = useState('all');
   const [tagForm, setTagForm] = useState<TagItem | 'new' | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(startId || null);
+  useEffect(() => onStarted?.(), [onStarted]);
   const [form, setForm] = useState<FolderItem | 'new' | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
 
+  const co = state.selectedCompanyId;
+  // One name can be used by several companies: it shows in each of them, with that company's entries.
+  const usedIn = useMemo(() => folderCompanies(state), [state.folders, state.transactions, state.invoices, state.facilities, state.employeeLoans]);
   const stats = useMemo(() => {
     const byFolder = new Map<string, Transaction[]>();
-    for (const t of state.transactions) if (t.folderId) byFolder.set(t.folderId, [...(byFolder.get(t.folderId) || []), t]);
+    for (const t of state.transactions) if (t.folderId && (co === 'all' || t.companyId === co)) byFolder.set(t.folderId, [...(byFolder.get(t.folderId) || []), t]);
     const sum = (list: Transaction[], type: string) => list.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0);
     return state.folders.map((folder) => {
       const txns = byFolder.get(folder.id) || [];
       return { folder, txns, income: sum(txns, 'Income'), spend: sum(txns, 'Expense'), tag: state.tags.find((t) => t.id === folder.tagId) };
     });
-  }, [state.folders, state.tags, state.transactions]);
+  }, [state.folders, state.tags, state.transactions, co]);
   const q = search.trim().toLowerCase();
-  const rows = stats.filter(({ folder: f }) => (state.selectedCompanyId === 'all' || f.companyId === state.selectedCompanyId) && (!q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q)));
+  const rows = stats.filter(({ folder: f }) => (co === 'all' || usedIn.get(f.id)?.has(co)) && (!q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q)));
   const paged = usePaged(rows, 10, `${q}|${state.selectedCompanyId}`);
   const open = stats.find((x) => x.folder.id === openId);
 
+  const entriesOf = (id: string) => state.transactions.filter((t) => t.folderId === id).length;
   const remove = async (x: (typeof stats)[number]) => {
-    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: x.txns.length ? `Its ${x.txns.length} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id)) setOpenId(null);
+    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: entriesOf(x.folder.id) ? `Its ${entriesOf(x.folder.id)} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id)) setOpenId(null);
   };
   const modals = (
     <>

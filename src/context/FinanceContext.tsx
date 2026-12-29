@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { isOffered } from '../lib/features';
+import { editFacility, editLoan, movedEnd, openerOf, type FacilityPatch, type LoanPatch } from '../lib/loanEdits';
 import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
@@ -189,10 +190,12 @@ interface FinanceContextValue {
 
   createFacility: (input: FacilityDraft) => boolean;
   recordFacilityEvent: (input: { facilityId: string; amount: number; interestComponent: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string }) => boolean;
+  updateFacility: (id: string, patch: FacilityPatch) => boolean;
   deleteFacility: (id: string) => boolean;
 
   createEmployeeLoan: (input: Omit<EmployeeLoan, 'id' | 'code' | 'recoveredAmount' | 'status' | 'events' | 'seq' | 'openingRecovered'> & { alreadyRecoveredAmount?: number; alreadyDisbursed: boolean }) => boolean;
   recordEmployeeLoanRecovery: (input: { loanId: string; accountId: string; amount: number; channel: string; date: string; utr: string; remarks: string }) => boolean;
+  updateEmployeeLoan: (id: string, patch: LoanPatch) => boolean;
   deleteEmployeeLoan: (id: string) => boolean;
 
   recordWithdrawal: (input: { partnerId: string; companyId: string; accountId: string; amount: number; withdrawalType: string; date: string; utr: string; remarks: string }) => boolean;
@@ -1095,7 +1098,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (t.facilityAction === 'create') {
           const principal = round2(f.principalAmount - t.amount + amount);
           if (principal < f.settledAmount) return `${f.code} already has ${formatINR(f.settledAmount)} settled`;
-          facilities = facilities.map((x) => (x.id === f.id ? { ...x, principalAmount: principal } : x));
+          facilities = facilities.map((x) => (x.id === f.id ? { ...x, principalAmount: principal, ...(openerOf(s.transactions, f.id)?.id === t.id ? { disbursementDate: p.date, maturityDate: movedEnd(x.disbursementDate, x.maturityDate, p.date, x.tenureMonths), accountId: p.accountId, toAccountId, utr: p.utr.trim() } : {}) } : x));
         } else {
           if (amount <= (t.interestComponent || 0)) return `Amount must be more than the interest part (${formatINR(t.interestComponent || 0)})`;
           if (f.settledAmount - t.amount + amount > f.principalAmount + 0.5) return `${f.code} does not have that much principal left`;
@@ -1106,7 +1109,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (l) {
         if (t.loanAction === 'disburse') {
           if (amount < l.recoveredAmount) return `${l.code} already has ${formatINR(l.recoveredAmount)} recovered`;
-          employeeLoans = employeeLoans.map((x) => (x.id === l.id ? { ...x, principalAmount: amount, disbursementDate: p.date, disbursementAccountId: p.accountId } : x));
+          employeeLoans = employeeLoans.map((x) => (x.id === l.id ? { ...x, principalAmount: amount, disbursementDate: p.date, expectedClosureDate: movedEnd(x.disbursementDate, x.expectedClosureDate, p.date, x.tenureMonths), disbursementAccountId: p.accountId } : x));
         } else if (l.recoveredAmount - t.amount + amount > l.principalAmount + 0.5) return `${l.code} does not have that much left to recover`;
       }
       return audit(
@@ -1330,6 +1333,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return audit(notify(next, { category: 'Banking & Imports', title: `${f.code} ${label.toLowerCase()} of ${formatINR(principal + interest)} recorded.`, targetPage: 'borrow-lend' }, pref), 'Borrow & Lend', `${label} recorded`, `${f.code} (${f.partyName}): ${formatINR(principal)} principal, ${formatINR(interest)} interest.`);
     }, 'Payment recorded');
 
+  const updateFacility = (id: string, p: FacilityPatch) =>
+    change('borrowLend', (s) => {
+      const f = s.facilities.find((x) => x.id === id);
+      if (!f) return 'That record no longer exists';
+      const [base, folderId] = f.nature === 'Inter-Company' ? [s, undefined] : withFolder(s, p.partyName, s.accounts.find((a) => a.id === p.accountId)?.companyId || f.companyId);
+      const next = editFacility(base, id, p, folderId);
+      return typeof next === 'string' ? next : audit(next, 'Borrow & Lend', 'Record edited', `${f.code} (${f.partyName}): ${formatINR(f.principalAmount)} → ${formatINR(p.principalAmount)}.`);
+    }, 'Changes saved and balance updated');
+
   const deleteFacility = (id: string) =>
     change('borrowLend', (s) => {
       const f = s.facilities.find((x) => x.id === id);
@@ -1373,6 +1385,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ]);
       return audit(notify(next, { category: 'Banking & Imports', title: `${formatINR(i.amount)} recovered from ${l.employeeName} (${l.code}).`, targetPage: 'employee-loans' }, 'np-1'), 'Employee Loans', 'Recovery recorded', `${formatINR(i.amount)} from ${l.employeeName} (${l.code}).`);
     }, `Recovery of ${formatINR(i.amount)} recorded`);
+
+  const updateEmployeeLoan = (id: string, p: LoanPatch) =>
+    change('employeeLoans', (s) => {
+      const l = s.employeeLoans.find((x) => x.id === id);
+      if (!l) return 'That loan no longer exists';
+      const [base, folderId] = withFolder(s, p.employeeName, s.accounts.find((a) => a.id === p.disbursementAccountId)?.companyId || l.companyId, 'employee');
+      const next = editLoan(base, id, p, folderId);
+      return typeof next === 'string' ? next : audit(next, 'Employee Loans', 'Loan edited', `${l.code} (${l.employeeName}): ${formatINR(l.principalAmount)} → ${formatINR(p.principalAmount)}.`);
+    }, 'Changes saved and balance updated');
 
   const deleteEmployeeLoan = (id: string) =>
     change('employeeLoans', (s) => {
@@ -1648,9 +1669,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deleteBankAccount,
         createFacility,
         recordFacilityEvent,
+        updateFacility,
         deleteFacility,
         createEmployeeLoan,
         recordEmployeeLoanRecovery,
+        updateEmployeeLoan,
         deleteEmployeeLoan,
         recordWithdrawal,
         approveWithdrawal: (id) => decide(id, true),
