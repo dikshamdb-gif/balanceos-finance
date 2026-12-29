@@ -4,6 +4,7 @@
  * worked back from the closing balances shown in the design, so nothing here
  * can disagree with anything else.
  */
+import { EMPLOYEE_TAG, linkFolders } from '../lib/parties';
 import type {
   AppState,
   BankAccount,
@@ -164,6 +165,7 @@ const tags: TagItem[] = [
     { id: 'tag-ads', seq: 3, name: 'Performance Ads', description: 'Google Ads & Meta acquisition spend eligible for GST ITC', color: 'rose', active: true },
     { id: 'tag-saas', seq: 4, name: 'Subscription', description: 'Cloud infrastructure, SaaS tools & workspace licenses', color: 'purple', active: true },
     { id: 'tag-office', seq: 5, name: 'Office Utilities', description: 'Office lease, internet, travel & operations', color: 'amber', active: true },
+    EMPLOYEE_TAG,
   ];
 
 const folders: FolderItem[] = [
@@ -596,7 +598,7 @@ const employeeLoans = [
 
 const partner = (seq: number, id: string, name: string, email: string, roleTitle: string) => ({ id, seq, name, email, roleTitle, monthlyLimit: 100000, annualLimit: 1200000 });
 
-export const INITIAL_STATE: AppState = derive({
+export const INITIAL_STATE: AppState = linkFolders(derive({
   authScreen: 'app',
   currentUser: { id: 'usr-1', name: ARJUN, email: 'arjun@madbrains.in', phone: '+91 98450 11209', role: 'Founder • Admin', defaultCompanyId: 'all', twoFactorEnabled: true },
   selectedCompanyId: 'all',
@@ -648,4 +650,4 @@ export const INITIAL_STATE: AppState = derive({
     { id: 'aud-2', at: '2026-12-14T06:12:00.000Z', actor: PRIYA, module: 'Transactions', action: 'Expense added', details: 'AWS India Cloud Services ₹ 84,500 (₹ 12,890 GST) on ICICI Corp Card.' },
     { id: 'aud-3', at: '2026-12-10T03:45:00.000Z', actor: ARJUN, module: 'Withdrawals', action: 'Withdrawal paid', details: 'Arjun Mehta ₹ 40,000 monthly drawing (NEFT88210).' },
   ],
-});
+}));

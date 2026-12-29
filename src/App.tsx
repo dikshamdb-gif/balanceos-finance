@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { AuthAndOnboarding } from './components/auth/AuthAndOnboarding';
+import { PartyProvider } from './components/forms/PartyDialog';
 import { AppShell } from './components/layout/AppShell';
 import { BankingPage } from './components/pages/BankingPage';
 import { BorrowLendPage } from './components/pages/BorrowLendPage';
@@ -94,7 +95,9 @@ export function App() {
   return (
     <FinanceProvider>
       <ConfirmProvider>
-        <Router />
+        <PartyProvider>
+          <Router />
+        </PartyProvider>
         <Toasts />
       </ConfirmProvider>
     </FinanceProvider>

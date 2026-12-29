@@ -1,64 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Tags } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import { inPeriod } from '../../lib/ledger';
+import { cashLegs, inPeriod } from '../../lib/ledger';
 import type { FolderItem, TagItem, Transaction } from '../../types/finance';
 import { formatDisplayDate, formatINR } from '../../utils/format';
-import { CompanyOptions, useStartCompany } from '../forms/Forms';
-import { Badge } from '../ui/Badge';
+import { FolderForm } from '../forms/PartyDialog';
+import { Badge, TAG_TONE } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Strip, Table, Toolbar, card, linkBtn, plainBtn, primaryBtn, rowCls, useConfirm, usePaged, usePeriods } from '../ui/Kit';
+import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useConfirm, usePaged, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
-
-export const TAG_TONE = { blue: 'blue', green: 'green', amber: 'amber', purple: 'purple', rose: 'red' } as const;
-
-const FolderForm: React.FC<{ folder?: FolderItem; onDone: () => void; onTags: () => void }> = ({ folder, onDone, onTags }) => {
-  const { state, addFolder, updateFolder } = useFinance();
-  const company = useStartCompany();
-  const tags = state.tags.filter((t) => t.active || t.id === folder?.tagId);
-  const [f, setF] = useState({ name: folder?.name || '', tagId: folder?.tagId || '', description: folder?.description || '', companyId: folder?.companyId || company });
-  const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
-  return (
-    <form
-      className="space-y-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const body = { ...f, name: f.name.trim(), description: f.description.trim() };
-        if (folder ? updateFolder(folder.id, body) : addFolder(body)) onDone();
-      }}
-    >
-      <Field label="Name">
-        <input required placeholder="Vendor, client or project" value={f.name} onChange={(e) => set({ name: e.target.value })} />
-      </Field>
-      <div className="relative">
-        <Field label="Tag">
-          <select value={f.tagId} onChange={(e) => set({ tagId: e.target.value })}>
-            <option value="">No tag</option>
-            {tags.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <button type="button" onClick={onTags} className={`${linkBtn} absolute right-0 top-0`}>
-          Manage Tag
-        </button>
-      </div>
-      {state.companies.length > 1 && (
-        <Field label="Company">
-          <select value={f.companyId} onChange={(e) => set({ companyId: e.target.value })}>
-            <CompanyOptions />
-          </select>
-        </Field>
-      )}
-      <Field label="Description">
-        <textarea rows={3} value={f.description} onChange={(e) => set({ description: e.target.value })} />
-      </Field>
-      <FormFoot onCancel={onDone} />
-    </form>
-  );
-};
 
 const TagForm: React.FC<{ tag?: TagItem; onDone: () => void }> = ({ tag, onDone }) => {
   const { addTag, updateTag } = useFinance();
@@ -149,6 +99,8 @@ const TagManager: React.FC<{ onEdit: (t: TagItem | 'new') => void }> = ({ onEdit
   );
 };
 
+const isIn = (t: Transaction) => cashLegs(t)[0]?.direction === 'in';
+
 export const FoldersPage: React.FC = () => {
   const { state, deleteFolder, setSelectedTxnId, setActivePage } = useFinance();
   const confirm = useConfirm();
@@ -196,6 +148,7 @@ export const FoldersPage: React.FC = () => {
     const w = find.trim().toLowerCase();
     const inMonth = open.txns.filter((t) => inPeriod(t.date, period, periods.start));
     const list = inMonth.filter((t) => !w || `${t.party} ${t.remarks} ${t.txnCode} ${t.amount}`.toLowerCase().includes(w));
+    const loans = inMonth.filter((t) => t.type !== 'Income' && t.type !== 'Expense');
     const sum = (type: string) => formatINR(inMonth.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0));
     return (
       <div className="space-y-5">
@@ -214,6 +167,12 @@ export const FoldersPage: React.FC = () => {
           items={[
             { label: 'Recorded Income', value: sum('Income'), color: 'text-[#15803d]' },
             { label: 'Recorded Spend', value: sum('Expense'), color: 'text-[#b91c1c]' },
+            ...(loans.length
+              ? [
+                  { label: 'Loan Money Out', value: formatINR(loans.filter((t) => !isIn(t)).reduce((n, t) => n + t.amount, 0)), color: 'text-[#b91c1c]' },
+                  { label: 'Loan Money In', value: formatINR(loans.filter(isIn).reduce((n, t) => n + t.amount, 0)), color: 'text-[#15803d]' },
+                ]
+              : []),
           ]}
         />
         <Table className={card} heads={['Transaction Date', 'Vendor / Party', 'Paid Amount', 'Inclusive GST', 'GST Amount', 'Narration / Notes', 'Attachments>']} empty={!list.length && <EmptyState title="No entries here" text="Entries appear when you use this name as the Vendor / Party." />}>
@@ -228,7 +187,7 @@ export const FoldersPage: React.FC = () => {
             >
               <td className="whitespace-nowrap">{formatDisplayDate(t.date)}</td>
               <td className="font-medium">
-                {t.party} <span className={t.type === 'Income' ? 'text-[#15803d]' : 'text-[#b91c1c]'}>({t.type})</span>
+                {t.party} <span className={isIn(t) ? 'text-[#15803d]' : 'text-[#b91c1c]'}>({t.type})</span>
               </td>
               <td className="whitespace-nowrap font-medium">{formatINR(t.amount)}</td>
               <td>{t.gstAmount ? `${t.gstRate}%` : 'No'}</td>
@@ -256,7 +215,7 @@ export const FoldersPage: React.FC = () => {
       <div className={`${card} overflow-hidden`}>
         <Table
           heads={['Name', 'Description', 'Last Transaction (₹)', 'Action>']}
-          empty={!rows.length && (state.folders.length ? <EmptyState title="No folder matches" text="Try another search." /> : <EmptyState title="No folders yet" text="Every vendor or party you enter gets a folder here by itself." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
+          empty={!rows.length && (state.folders.length ? <EmptyState title="No folder matches" text="Try another search." /> : <EmptyState title="No folders yet" text="Add your clients, vendors and employees here, or while making an entry." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
         >
           {paged.shown.map((x) => (
             <tr key={x.folder.id} onClick={() => setOpenId(x.folder.id)} className={rowCls}>
@@ -267,7 +226,7 @@ export const FoldersPage: React.FC = () => {
               <td className="whitespace-nowrap">
                 {x.txns[0] ? (
                   <>
-                    <span className={`font-medium ${x.txns[0].type === 'Income' ? 'text-[#15803d]' : 'text-[#b91c1c]'}`}>{formatINR(x.txns[0].amount)}</span> <span className="text-[#475569]">• {formatDisplayDate(x.txns[0].date)}</span>
+                    <span className={`font-medium ${isIn(x.txns[0]) ? 'text-[#15803d]' : 'text-[#b91c1c]'}`}>{formatINR(x.txns[0].amount)}</span> <span className="text-[#475569]">• {formatDisplayDate(x.txns[0].date)}</span>
                   </>
                 ) : (
                   '—'

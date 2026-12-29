@@ -673,7 +673,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                     className="h-[37px] cursor-pointer border-t border-[#e2e8f0] hover:bg-[#f8fafc] [&>td]:pr-6"
                   >
                     <td className="whitespace-nowrap text-[#475569]">{formatDisplayDate(t.date)}</td>
-                    <td className="text-[#475569]">{state.folders.find((f) => f.id === t.folderId)?.name || t.type}</td>
+                    <td className="text-[#475569]">{((t.type === 'Income' || t.type === 'Expense') && state.folders.find((f) => f.id === t.folderId)?.name) || t.type}</td>
                     <td className="font-medium">{t.remarks}</td>
                     <td className="whitespace-nowrap text-[#475569]">{state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
                     <td className="!pr-0 text-right">

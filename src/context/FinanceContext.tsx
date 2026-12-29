@@ -26,6 +26,7 @@ import type {
   UserItem,
   WithdrawalPolicy,
 } from '../types/finance';
+import { linkFolders, same, tagFor, type PartyKind } from '../lib/parties';
 import { formatINR, formatMoney, setNumberGrouping, todayISO, uid } from '../utils/format';
 
 const LOCAL_KEY = 'balanceos_workspace_v4';
@@ -193,7 +194,8 @@ interface FinanceContextValue {
   savePartner: (partner: Omit<PartnerProfile, 'id' | 'seq'>, id?: string) => boolean;
   deletePartner: (id: string) => boolean;
 
-  addFolder: (folder: Omit<FolderItem, 'id'>) => boolean;
+  /** `area` is the permission of the form it is added from; Folders itself needs 'transactions'. */
+  addFolder: (folder: Omit<FolderItem, 'id'>, area?: PermissionKey) => boolean;
   updateFolder: (id: string, patch: Partial<Omit<FolderItem, 'id'>>) => boolean;
   deleteFolder: (id: string) => boolean;
   addTag: (tag: Omit<TagItem, 'id'>) => boolean;
@@ -253,7 +255,7 @@ function fromStored(data: Record<string, unknown[]> | Record<string, unknown>, d
     invoiceSettings: { prefix: 'INV-', nextSequence: 1, defaultPaymentTermsDays: 15, ...settings.invoiceSettings },
     withdrawalPolicy: { ...INITIAL_STATE.withdrawalPolicy, ...settings.withdrawalPolicy },
   } as unknown as AppState;
-  return withDevice(derive(s), device);
+  return withDevice(linkFolders(derive(s)), device);
 }
 
 function withDevice(s: AppState, device: Device): AppState {
@@ -327,7 +329,7 @@ const codeFor = (s: AppState, date: string, offset = 0) => {
 };
 
 /** A vendor or client IS a folder. Finds the party's folder, or opens one with the same name. */
-function withFolder(s: AppState, party: string, companyId: string): [AppState, string | undefined] {
+function withFolder(s: AppState, party: string, companyId: string, kind: PartyKind = 'party'): [AppState, string | undefined] {
   const p = party.trim();
   const low = p.toLowerCase();
   if (!p) return [s, undefined];
@@ -335,7 +337,7 @@ function withFolder(s: AppState, party: string, companyId: string): [AppState, s
   if (known) return [s, known];
   const used = s.transactions.find((t) => t.folderId && t.party.toLowerCase() === low && s.folders.some((f) => f.id === t.folderId))?.folderId;
   if (used) return [s, used];
-  const folder: FolderItem = { id: uid('fol'), name: p, tagId: '', description: '', companyId, seq: seqNow() + s.folders.length };
+  const folder: FolderItem = { id: uid('fol'), name: p, tagId: tagFor(s.tags, kind), description: '', companyId, seq: seqNow() + s.folders.length };
   return [{ ...s, folders: [...s.folders, folder] }, folder.id];
 }
 
@@ -821,7 +823,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('transactions', (s) => {
       const t = incomeTxn(s, input);
       if (typeof t === 'string') return t;
-      const [base, folderId] = withFolder(s, t.party, t.companyId);
+      const [base, folderId] = withFolder(s, t.party, t.companyId, 'client');
       return audit(addTxns(base, [{ ...t, folderId }]), 'Transactions', 'Income added', `${formatINR(t.amount)} from ${t.party} into ${accountName(s, t.accountId)}.`);
     }, 'Income saved');
 
@@ -1010,7 +1012,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const usesPrefix = inv.invoiceNo.trim().startsWith(s.invoiceSettings.prefix) && Number.isInteger(number);
       return audit(
         {
-          ...s,
+          ...withFolder(s, inv.client, inv.companyId, 'client')[0],
           invoices: [{ ...inv, invoiceNo: inv.invoiceNo.trim(), client: inv.client.trim(), id: uid('inv'), paidAmount: 0, status: 'Pending', seq: seqNow() }, ...s.invoices],
           invoiceSettings: usesPrefix ? { ...s.invoiceSettings, nextSequence: Math.max(s.invoiceSettings.nextSequence, number + 1) } : s.invoiceSettings,
         },
@@ -1062,7 +1064,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         remarks: '',
       });
       if (typeof t === 'string') return t;
-      const [base, folderId] = withFolder(s, t.party, t.companyId);
+      const [base, folderId] = withFolder(s, t.party, t.companyId, 'client');
       return audit(addTxns(base, [{ ...t, folderId }]), 'Invoices', 'Payment recorded', `${inv.invoiceNo}: ${formatINR(t.amount)} received${t.tdsAmount ? ` and ${formatINR(t.tdsAmount)} TDS` : ''} into ${accountName(s, i.accountId)}.`);
     }, 'Payment recorded');
 
@@ -1117,8 +1119,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const code = nextCode(s.facilities.map((f) => f.code), 'BL-', 3);
       const type = i.nature === 'Borrowing' ? 'Borrow' : i.nature === 'Lending' ? 'Lend' : 'Inter-Company';
       const f: BorrowLendFacility = { ...i, id, code, settledAmount: 0, status: 'Active', events: [], seq: seqNow(), maturityDate: i.maturityDate || addMonths(i.disbursementDate, i.tenureMonths) };
-      const next = addTxns({ ...s, facilities: [f, ...s.facilities] }, [
-        { date: i.disbursementDate, companyId: i.companyId, type, party: i.partyName.trim(), remarks: `${code} — ${i.purpose.trim() || `${i.nature} started`}`, accountId: i.accountId, toAccountId: inter ? i.toAccountId : undefined, amount: cleanAmount(i.principalAmount), utr: i.utr.trim(), facilityId: id, facilityAction: 'create' },
+      const [base, folderId] = inter ? [s, undefined] : withFolder(s, i.partyName, i.companyId);
+      const next = addTxns({ ...base, facilities: [f, ...s.facilities] }, [
+        { date: i.disbursementDate, companyId: i.companyId, type, party: i.partyName.trim(), folderId, remarks: `${code} — ${i.purpose.trim() || `${i.nature} started`}`, accountId: i.accountId, toAccountId: inter ? i.toAccountId : undefined, amount: cleanAmount(i.principalAmount), utr: i.utr.trim(), facilityId: id, facilityAction: 'create' },
       ]);
       return audit(next, 'Borrow & Lend', `${i.nature} added`, `${code} with ${i.partyName.trim()}, ${formatINR(i.principalAmount)}.`);
     }, 'Saved and balance updated');
@@ -1136,8 +1139,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const inter = f.nature === 'Inter-Company';
       if (inter && (!i.toAccountId || i.toAccountId === i.accountId)) return 'Choose two different accounts';
       const label = f.nature === 'Borrowing' ? 'Repayment' : f.nature === 'Lending' ? 'Receipt' : 'Settlement';
-      const next = addTxns(s, [
+      const [base, folderId] = inter ? [s, undefined] : withFolder(s, f.partyName, f.companyId);
+      const next = addTxns(base, [
         {
+          folderId,
           date: i.date,
           companyId: inter ? f.toCompanyId || f.companyId : f.companyId,
           type: f.nature === 'Borrowing' ? 'Borrow' : f.nature === 'Lending' ? 'Lend' : 'Inter-Company',
@@ -1175,10 +1180,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const id = uid('emp');
       const code = nextCode(s.employeeLoans.map((l) => l.code), 'LN-', 3);
       const loan: EmployeeLoan = { ...i, id, code, employeeName: i.employeeName.trim(), openingRecovered: before, recoveredAmount: 0, status: 'Active', events: [], seq: seqNow() };
-      let next: AppState = { ...s, employeeLoans: [loan, ...s.employeeLoans] };
+      const [base, folderId] = withFolder(s, loan.employeeName, i.companyId, 'employee');
+      let next: AppState = { ...base, employeeLoans: [loan, ...s.employeeLoans] };
       if (!alreadyDisbursed)
         next = addTxns(next, [
-          { date: i.disbursementDate, companyId: i.companyId, type: 'Employee Loan', party: loan.employeeName, remarks: `${code} — Loan disbursed${i.purpose.trim() ? ` (${i.purpose.trim()})` : ''}`, accountId: i.disbursementAccountId, amount: cleanAmount(i.principalAmount), loanId: id, loanAction: 'disburse', utr: `LOAN-${code}` },
+          { date: i.disbursementDate, companyId: i.companyId, type: 'Employee Loan', party: loan.employeeName, folderId, remarks: `${code} — Loan disbursed${i.purpose.trim() ? ` (${i.purpose.trim()})` : ''}`, accountId: i.disbursementAccountId, amount: cleanAmount(i.principalAmount), loanId: id, loanAction: 'disburse', utr: `LOAN-${code}` },
         ]);
       return audit(next, 'Employee Loans', 'Loan added', `${code} for ${loan.employeeName}, ${formatINR(i.principalAmount)}.`);
     }, 'Loan added');
@@ -1192,8 +1198,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!i.accountId) return 'Choose an account';
       const left = round2(l.principalAmount - l.recoveredAmount);
       if (i.amount > left + 0.005) return `${l.code} has only ${formatINR(left)} left to recover`;
-      const next = addTxns(s, [
-        { date: i.date, companyId: l.companyId, type: 'Employee Loan', party: l.employeeName, remarks: i.remarks.trim() || `${l.code} — EMI #${l.events.length + 1} recovered`, accountId: i.accountId, amount: cleanAmount(i.amount), loanId: l.id, loanAction: 'recovery', channel: i.channel, utr: i.utr.trim() },
+      const [base, folderId] = withFolder(s, l.employeeName, l.companyId, 'employee');
+      const next = addTxns(base, [
+        { date: i.date, companyId: l.companyId, type: 'Employee Loan', party: l.employeeName, folderId, remarks: i.remarks.trim() || `${l.code} — EMI #${l.events.length + 1} recovered`, accountId: i.accountId, amount: cleanAmount(i.amount), loanId: l.id, loanAction: 'recovery', channel: i.channel, utr: i.utr.trim() },
       ]);
       return audit(notify(next, { category: 'Banking & Imports', title: `${formatINR(i.amount)} recovered from ${l.employeeName} (${l.code}).`, targetPage: 'employee-loans' }, 'np-1'), 'Employee Loans', 'Recovery recorded', `${formatINR(i.amount)} from ${l.employeeName} (${l.code}).`);
     }, `Recovery of ${formatINR(i.amount)} recorded`);
@@ -1273,8 +1280,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   /* ---------- Folders & tags ---------- */
   const folderClash = (s: AppState, name: string, id?: string) => s.folders.some((f) => f.id !== id && f.name.toLowerCase() === name.trim().toLowerCase());
-  const addFolder = (f: Omit<FolderItem, 'id'>) =>
-    change('transactions', (s) => {
+  const addFolder: FinanceContextValue['addFolder'] = (f, area = 'transactions') =>
+    change(area, (s) => {
       if (!f.name.trim()) return 'Enter a folder name';
       if (folderClash(s, f.name)) return `"${f.name.trim()}" already exists`;
       return audit({ ...s, folders: [...s.folders, { ...f, name: f.name.trim(), id: uid('fol'), seq: seqNow() }] }, 'Folders', 'Folder added', f.name.trim());
@@ -1283,7 +1290,21 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('transactions', (s) => {
       if (patch.name !== undefined && !patch.name.trim()) return 'Enter a folder name';
       if (patch.name && folderClash(s, patch.name, id)) return `"${patch.name.trim()}" already exists`;
-      return audit({ ...s, folders: s.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) }, 'Folders', 'Folder updated', patch.name || s.folders.find((f) => f.id === id)?.name || '');
+      const old = s.folders.find((f) => f.id === id);
+      const next = { ...s, folders: s.folders.map((f) => (f.id === id ? { ...f, ...patch } : f)) };
+      const name = patch.name?.trim();
+      // The name is what links a folder to its invoices and loans, so a rename reaches them too.
+      const moved =
+        old && name && name !== old.name
+          ? {
+              ...next,
+              transactions: s.transactions.map((t) => (t.folderId === id && same(t.party, old.name) ? { ...t, party: name } : t)),
+              invoices: s.invoices.map((i) => (same(i.client, old.name) ? { ...i, client: name } : i)),
+              employeeLoans: s.employeeLoans.map((l) => (same(l.employeeName, old.name) ? { ...l, employeeName: name } : l)),
+              facilities: s.facilities.map((x) => (x.nature !== 'Inter-Company' && same(x.partyName, old.name) ? { ...x, partyName: name } : x)),
+            }
+          : next;
+      return audit(moved, 'Folders', 'Folder updated', name || old?.name || '');
     }, 'Folder saved');
   const deleteFolder = (id: string) =>
     change('transactions', (s) =>

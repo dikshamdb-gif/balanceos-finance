@@ -3,6 +3,7 @@ import { Copy, Download, Plus, Printer, Settings, X } from 'lucide-react';
 import { invoiceDue, useFinance, type InvoiceDraft } from '../../context/FinanceContext';
 import { invoiceHtml, printInvoice } from '../../lib/invoiceDoc';
 import { bankAfterTds, GSTIN_RE, gstSplit, inPeriod, round2 } from '../../lib/ledger';
+import { same } from '../../lib/parties';
 import { saveFile } from '../../lib/platform';
 import type { Invoice, InvoicePaymentLink } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMoney, todayISO, uid } from '../../utils/format';
@@ -11,6 +12,7 @@ import { Badge, toneForStatus } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentField, AttachmentView, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, Section, Strip, Table, Toolbar, Two, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
+import { PartyPicker, useParties } from '../ui/PartyPicker';
 
 const addDays = (iso: string, n: number) => {
   const [y, m, d] = iso.split('-').map(Number);
@@ -123,6 +125,7 @@ const Sums: React.FC<{ rows: Array<[string, string, string?]>; total: string }> 
 
 const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invoice, onDone }) => {
   const { state, createInvoice, updateInvoice, pushToast } = useFinance();
+  const { ensure } = useParties();
   const company = useStartCompany();
   const cfg = state.invoiceSettings;
   const [f, setF] = useState({
@@ -164,15 +167,17 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
     <>
     <form
       className="space-y-6"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         if (f.gstin && !GSTIN_RE.test(f.gstin)) return pushToast("The client's GSTIN looks wrong. It has 15 characters.", 'error');
+        const client = await ensure(f.client, 'client', 'invoices');
+        if (!client) return;
         const draft: InvoiceDraft = {
           invoiceNo: f.no,
           companyId: f.company,
           date: f.date,
           dueDate: f.due,
-          client: f.client,
+          client,
           clientGstin: f.gstin || undefined,
           clientAddress: f.address.trim() || undefined,
           currency: f.currency,
@@ -194,11 +199,6 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
       }}
     >
       <PageHead title={invoice ? `Edit ${invoice.invoiceNo}` : 'New Invoice'} onBack={onDone} />
-      <datalist id="known-clients">
-        {[...new Set([...state.invoices.map((i) => i.client), ...state.folders.map((x) => x.name)])].map((c) => (
-          <option key={c} value={c} />
-        ))}
-      </datalist>
       <div className="grid items-start gap-6 xl:grid-cols-[1fr_300px]">
         <div className={`${card} min-w-0 space-y-6 p-4 sm:p-6`}>
           <div>
@@ -208,13 +208,15 @@ const InvoiceForm: React.FC<{ invoice?: Invoice; onDone: () => void }> = ({ invo
                 <input required value={f.no} onChange={(e) => set({ no: e.target.value })} />
               </Field>
         <Field label="Client">
-          <input
+          <PartyPicker
+            kind="client"
+            area="invoices"
             required
-            list="known-clients"
+            placeholder="Select or add a client"
             value={f.client}
-            onChange={(e) => {
-              const old = state.invoices.find((i) => i.client.toLowerCase() === e.target.value.trim().toLowerCase());
-              set({ client: e.target.value, ...(old ? { gstin: old.clientGstin || f.gstin, address: old.clientAddress || f.address } : {}) });
+            onChange={(client) => {
+              const old = state.invoices.find((i) => same(i.client, client));
+              set({ client, ...(old ? { gstin: old.clientGstin || f.gstin, address: old.clientAddress || f.address } : {}) });
             }}
           />
         </Field>

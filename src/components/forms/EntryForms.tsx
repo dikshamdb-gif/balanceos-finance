@@ -1,24 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, gstInside, round2 } from '../../lib/ledger';
-import { formatINR, formatMoney, todayISO } from '../../utils/format';
+import { same } from '../../lib/parties';
+import { formatDisplayDate, formatINR, formatMoney, todayISO } from '../../utils/format';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, OverInvoice, Section, linkBtn, type Attachment } from '../ui/Kit';
+import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { BalancePreview, CompanyOptions, useStartAccount, useStartCompany, useAccountFor, type FormProps } from './Forms';
 
 const num = (s: string) => Number(s) || 0;
-
-/** Every name used before, so typing a letter or two is enough. */
-export const PartyList: React.FC<{ id: string }> = ({ id }) => {
-  const { state } = useFinance();
-  return (
-    <datalist id={id}>
-      {[...new Set([...state.folders.map((f) => f.name), ...state.transactions.filter((t) => t.type === 'Income' || t.type === 'Expense').map((t) => t.party)])].filter(Boolean).map((p) => (
-        <option key={p} value={p} />
-      ))}
-    </datalist>
-  );
-};
 
 /** Keeps a half-typed form through a reload or a visit to another page. */
 function useDraft<T>(key: string, start: () => T): [T, React.Dispatch<React.SetStateAction<T>>, () => void] {
@@ -67,6 +57,7 @@ const slashDate = (d: string) => d.split('-').reverse().join('/');
 
 export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const { addExpenses, pushToast } = useFinance();
+  const { ensure } = useParties();
   const startCompany = useStartCompany();
   const startAccount = useStartAccount();
   const accountFor = useAccountFor();
@@ -115,15 +106,22 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
           addItem();
         }
       }}
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         const used = rows.filter((r) => !blank(r));
         const bad = used.map((r) => problem(r, rows.indexOf(r))).find(Boolean);
         if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
+        const names: string[] = [];
+        for (const r of used) {
+          const party = await ensure(r.party, 'vendor');
+          if (!party) return;
+          names.push(party);
+          edit(r.key, { party });
+        }
         const ok = addExpenses(
           d.company,
           d.account,
-          used.map((r) => ({ date: r.date, party: r.party, amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id }))
+          used.map((r, i) => ({ date: r.date, party: names[i], amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id }))
         );
         if (!ok) return;
         clearDraft();
@@ -152,7 +150,6 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
             + Add Item
           </button>
         </div>
-        <PartyList id="expense-parties" />
         <div className="table-wrapper rounded-[8px] border border-[#e2e8f0]">
           <table className="w-full min-w-[960px] table-fixed border-collapse text-left text-[12px] font-medium tabular-nums">
             <thead className="bg-[#f1f5f9] text-[11px] text-[#475569]">
@@ -188,7 +185,7 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
                           <input type="date" aria-label={`Row ${n} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
                         </td>
                         <td>
-                          <input data-party={r.key} list="expense-parties" autoComplete="off" placeholder="Enter..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(e) => edit(r.key, { party: e.target.value })} className={cell} />
+                          <PartyPicker compact kind="vendor" data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} className={cell} />
                         </td>
                         <td>
                           <input type="number" min="0" step="0.01" placeholder="Enter..." aria-label={`Row ${n} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={`${cell} no-spin text-right`} />
@@ -256,6 +253,7 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
 
 export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const { state, addIncome } = useFinance();
+  const { ensure } = useParties();
   const company = useStartCompany();
   const account = useStartAccount();
   const accountFor = useAccountFor();
@@ -265,19 +263,21 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const inv = state.invoices.find((i) => i.id === f.invoice && i.status !== 'Paid');
   const due = inv ? round2(inv.totalAmount - inv.paidAmount) : 0;
   const cash = round2(num(f.amount) * (usd ? num(f.rate) : 1));
-  const open = state.invoices.filter((i) => i.status !== 'Paid' && (state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId));
+  const client = f.client.trim();
+  const open = state.invoices.filter((i) => i.status !== 'Paid' && (state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId) && (!client || same(i.client, client)));
   return (
     <form
       className="flex flex-1 flex-col gap-6"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
-        const ok = addIncome({ companyId: f.company, accountId: f.account, date: f.date, client: f.client, invoiceId: inv?.id, currency: f.currency, receivedAmount: num(f.amount), exchangeRate: num(f.rate), tdsWithheld: num(f.tds), gstRate: num(f.gst), utr: f.utr, remarks: f.remarks, attachmentName: f.file?.name, attachmentId: f.file?.id });
+        const client = await ensure(f.client, 'client');
+        if (!client) return;
+        const ok = addIncome({ companyId: f.company, accountId: f.account, date: f.date, client, invoiceId: inv?.id, currency: f.currency, receivedAmount: num(f.amount), exchangeRate: num(f.rate), tdsWithheld: num(f.tds), gstRate: num(f.gst), utr: f.utr, remarks: f.remarks, attachmentName: f.file?.name, attachmentId: f.file?.id });
         if (!ok) return;
         clearDraft();
         onDone();
       }}
     >
-      <PartyList id="income-parties" />
       <Section>
         {tabs}
         <div className="grid gap-3 sm:grid-cols-3">
@@ -307,9 +307,16 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
       >
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Client / Payer">
-            <input required list="income-parties" autoComplete="off" placeholder="Enter client name" value={f.client} onChange={(e) => set({ client: e.target.value })} />
+            <PartyPicker
+              kind="client"
+              required
+              placeholder="Select or add a client"
+              value={f.client}
+              // An invoice of another client can not stay linked, nor the amounts it filled in.
+              onChange={(client) => set({ client, ...(inv && !same(inv.client, client) ? { invoice: '', amount: '', tds: '', currency: 'INR' as const } : {}) })}
+            />
           </Field>
-          <Field label="Link to Open Invoice">
+          <Field label="Link to Open Invoice" hint={client ? (open.length ? `${open.length} open invoice${open.length > 1 ? 's' : ''} for ${client}` : `No open invoice for ${client}`) : undefined}>
             <select
               value={inv?.id || ''}
               onChange={(e) => {
@@ -322,7 +329,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
               <option value="">Direct income (no invoice)</option>
               {open.map((i) => (
                 <option key={i.id} value={i.id}>
-                  {i.invoiceNo} — {i.client} ({formatMoney(i.totalAmount - i.paidAmount, i.currency)} due)
+                  {i.invoiceNo} — {client ? `due ${formatDisplayDate(i.dueDate)}` : i.client} ({formatMoney(i.totalAmount - i.paidAmount, i.currency)} due)
                 </option>
               ))}
             </select>

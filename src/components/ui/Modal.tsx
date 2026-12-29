@@ -52,7 +52,7 @@ export const Modal: React.FC<ModalProps> = ({
     };
 
     const handlePointerDown = (e: PointerEvent) => {
-      pressedOutside = isOutside(e);
+      pressedOutside = e.target === dialog && isOutside(e);
     };
 
     const handlePointerUp = (e: PointerEvent) => {

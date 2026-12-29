@@ -44,6 +44,8 @@ export interface OrganizationSettings {
   showPrereqBanner: boolean;
   /** Rupees per US dollar, used to value open USD invoices everywhere in the app. */
   usdInrRate: number;
+  /** Set once every name already in the books has a folder. */
+  foldersLinked?: boolean;
 }
 
 export interface Company {

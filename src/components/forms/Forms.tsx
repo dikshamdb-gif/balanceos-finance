@@ -4,6 +4,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { addMonths } from '../../lib/ledger';
 import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
+import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { AccountOptions, AttachmentField, Field, FormFoot, Section, linkBtn, type Attachment } from '../ui/Kit';
 
 /** `tabs` is set on the full-page New Transaction screen; without it the form sits in a dialog or its own page. */
@@ -188,6 +189,7 @@ export const TransferForm: React.FC<FormProps & { from?: string; to?: string; am
 /** New borrowing, lending or inter-company advance. */
 export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; swap?: React.ReactNode }> = ({ onDone, onCancel, nature, tabs, swap }) => {
   const { state, createFacility } = useFinance();
+  const { ensure } = useParties();
   const company = useStartCompany();
   const account = useStartAccount();
   const accountFor = useAccountFor();
@@ -233,14 +235,16 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; swap
   return (
     <form
       className={shell(true)}
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
+        const party = inter ? '' : await ensure(f.party, 'party', 'borrowLend');
+        if (party === null) return;
         const ok = createFacility({
           nature,
           // The account decides which company's books this belongs to.
           companyId: inter ? f.company : state.accounts.find((a) => a.id === f.account)?.companyId || f.company,
           toCompanyId: inter ? f.toCompany : undefined,
-          partyName: inter ? `${name(f.company)} → ${name(f.toCompany)}` : f.party,
+          partyName: inter ? `${name(f.company)} → ${name(f.toCompany)}` : party,
           contactPhone: f.phone.trim() || undefined,
           accountId: f.account,
           toAccountId: inter ? f.toAccount : undefined,
@@ -302,7 +306,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; swap
           <Section title={nature === 'Borrowing' ? '1. Lender & Security Details' : '1. Borrower & Contact Details'}>
             <div className={`grid gap-4 ${nature === 'Borrowing' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
               <Field label={nature === 'Borrowing' ? 'Lender / Bank / Director Name *' : 'Borrower / Party Name *'}>
-                <input required placeholder="Enter name" value={f.party} onChange={(e) => set({ party: e.target.value })} />
+                <PartyPicker kind="party" area="borrowLend" required placeholder="Select or add a name" value={f.party} onChange={(party) => set({ party })} />
               </Field>
               <Field label={nature === 'Borrowing' ? 'Disbursed Into Bank Account *' : 'Paid From Bank Account *'}>
                 <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
@@ -433,6 +437,7 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
 
 export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; swap?: React.ReactNode }> = ({ onDone, onCancel, existing = false, tabs, swap }) => {
   const { state, createEmployeeLoan } = useFinance();
+  const { ensure } = useParties();
   const company = useStartCompany();
   const account = useStartAccount();
   const [f, setF] = useState({ name: '', amount: '', left: '', rate: '', tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', account, date: todayISO(), purpose: '' });
@@ -443,11 +448,13 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; swap?:
   return (
     <form
       className={shell(true)}
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
+        const employeeName = await ensure(f.name, 'employee', 'employeeLoans');
+        if (!employeeName) return;
         const ok = createEmployeeLoan({
           companyId: state.accounts.find((a) => a.id === f.account)?.companyId || company,
-          employeeName: f.name,
+          employeeName,
           department: '',
           principalAmount: num(f.amount),
           alreadyRecoveredAmount: existing ? recovered : 0,
@@ -467,14 +474,9 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; swap?:
       {tabs && <Section className="!pb-2">{tabs}</Section>}
       <Section>
         {swap}
-        <datalist id="employees">
-          {[...new Set([...state.employeeLoans.map((l) => l.employeeName), ...state.users.map((u) => u.name)])].map((n) => (
-            <option key={n} value={n} />
-          ))}
-        </datalist>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Select Employee *">
-            <input required list="employees" autoComplete="off" placeholder="Employee name" value={f.name} onChange={(e) => set({ name: e.target.value })} />
+            <PartyPicker kind="employee" area="employeeLoans" required placeholder="Select or add an employee" value={f.name} onChange={(name) => set({ name })} />
           </Field>
           <Field label={existing ? 'Original Disbursement Date *' : 'Disbursement Date *'}>
             <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />

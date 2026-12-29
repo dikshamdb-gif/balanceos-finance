@@ -7,7 +7,8 @@ import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { Badge } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, Field, FormFoot, PageHead, Section, Table, Tile, card, inputCls, linkBtn, plainBtn } from '../ui/Kit';
-import { PartyList } from './EntryForms';
+import { findFolder } from '../../lib/parties';
+import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { useStartAccount } from './Forms';
 
 type Draft = StatementRow & { party: string; include: boolean; duplicate: boolean };
@@ -24,6 +25,7 @@ const STEPS = ['Upload Statement File', 'Map Statement Column', 'Verify & Import
 
 export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   const { state, importStatementRows, pushToast } = useFinance();
+  const { ensure } = useParties();
   const [account, setAccount] = useState(useStartAccount());
   const [step, setStep] = useState(0);
   const [file, setFile] = useState<{ name: string; size: number } | null>(null);
@@ -61,7 +63,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
         seen.add(key);
         // A known party named in the narration saves typing it again.
         const text = x.narration.toLowerCase();
-        const party = [...new Set(state.transactions.filter((t) => t.type === x.type && t.party.length > 3).map((t) => t.party))].find((p) => text.includes(p.toLowerCase())) || '';
+        const party = [...new Set([...state.transactions.filter((t) => t.type === x.type).map((t) => t.party), ...state.folders.map((f) => f.name)])].filter((p) => p.length > 3 && findFolder(state.folders, p)).find((p) => text.includes(p.toLowerCase())) || '';
         return { ...x, party, include: !duplicate, duplicate };
       })
     );
@@ -96,12 +98,20 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   return (
     <form
       className="flex min-h-[calc(100dvh-136px)] flex-col gap-6"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         if (step === 0) return file ? setStep(1) : pushToast('Choose your bank statement first', 'error');
         if (step === 1) return review();
         if (!chosen.length) return pushToast('Tick at least one row', 'error');
-        if (importStatementRows('', account, chosen.map(({ line, date, narration, type, amount, utr, party }) => ({ line, date, narration, type, amount, utr, party })))) onDone();
+        const names = new Map<number, string>();
+        for (const r of chosen) {
+          if (!r.party.trim()) continue;
+          const party = await ensure(r.party, r.type === 'Income' ? 'client' : 'vendor');
+          if (!party) return;
+          names.set(r.line, party);
+          edit(r.line, { party });
+        }
+        if (importStatementRows('', account, chosen.map(({ line, date, narration, type, amount, utr }) => ({ line, date, narration, type, amount, utr, party: names.get(line) || '' })))) onDone();
       }}
     >
       <PageHead title="Import Bank Statement" onBack={() => (step ? setStep(step - 1) : onDone())} />
@@ -194,7 +204,6 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
             <Tile label="Needs Category" value={String(chosen.filter((r) => !r.party).length)} color="text-[#b45309]" />
             <Tile label="Duplicates Skipped" value={String(rows.filter((r) => r.duplicate).length)} />
           </div>
-          <PartyList id="import-parties" />
           <div className={`${card} overflow-hidden`}>
             <h3 className="px-4 py-3 text-[14px] font-semibold">Statement Review & Matches</h3>
             <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Party / Category', 'Type', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
@@ -209,7 +218,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                     {r.duplicate && <span className="font-medium text-[#b45309]">Already in the books</span>}
                   </td>
                   <td className="min-w-[190px]">
-                    <input list="import-parties" placeholder="Select Vendor / Party" aria-label={`Line ${r.line} party`} value={r.party} onChange={(e) => edit(r.line, { party: e.target.value })} className={`${inputCls} !h-[32px] !text-[12px]`} />
+                    <PartyPicker compact kind={r.type === 'Income' ? 'client' : 'vendor'} placeholder="Select Vendor / Party" aria-label={`Line ${r.line} party`} value={r.party} onChange={(party) => edit(r.line, { party })} className={`${inputCls} !h-[32px] !text-[12px]`} />
                   </td>
                   <td>
                     <Badge label={r.type} tone={r.type === 'Income' ? 'green' : 'red'} />

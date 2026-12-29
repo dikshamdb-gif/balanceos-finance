@@ -1,0 +1,104 @@
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import { useFinance, type PermissionKey } from '../../context/FinanceContext';
+import { findFolder, tagFor, type PartyKind } from '../../lib/parties';
+import type { FolderItem } from '../../types/finance';
+import { Field, FormFoot, linkBtn } from '../ui/Kit';
+import { Modal } from '../ui/Modal';
+import { PARTY_NOUN, PartyContext, type PartyActions } from '../ui/PartyPicker';
+import { CompanyOptions, useStartCompany } from './Forms';
+
+export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string; tagId: string }; area?: PermissionKey; onDone: () => void; onSaved?: (name: string) => void; onTags?: () => void }> = ({ folder, start, area, onDone, onSaved, onTags }) => {
+  const { state, addFolder, updateFolder } = useFinance();
+  const company = useStartCompany();
+  const tags = state.tags.filter((t) => t.active || t.id === folder?.tagId);
+  const [f, setF] = useState({ name: folder?.name || start?.name || '', tagId: folder?.tagId || start?.tagId || '', description: folder?.description || '', companyId: folder?.companyId || company });
+  const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const body = { ...f, name: f.name.trim(), description: f.description.trim() };
+        if (!(folder ? updateFolder(folder.id, body) : addFolder(body, area))) return;
+        onSaved?.(body.name);
+        onDone();
+      }}
+    >
+      <Field label="Name">
+        <input required placeholder="Vendor, client, employee or project" value={f.name} onChange={(e) => set({ name: e.target.value })} />
+      </Field>
+      <div className="relative">
+        <Field label="Tag">
+          <select value={f.tagId} onChange={(e) => set({ tagId: e.target.value })}>
+            <option value="">No tag</option>
+            {tags.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {onTags && (
+          <button type="button" onClick={onTags} className={`${linkBtn} absolute right-0 top-0`}>
+            Manage Tag
+          </button>
+        )}
+      </div>
+      {state.companies.length > 1 && (
+        <Field label="Company">
+          <select value={f.companyId} onChange={(e) => set({ companyId: e.target.value })}>
+            <CompanyOptions />
+          </select>
+        </Field>
+      )}
+      <Field label="Description">
+        <textarea rows={3} value={f.description} onChange={(e) => set({ description: e.target.value })} />
+      </Field>
+      <FormFoot onCancel={onDone} />
+    </form>
+  );
+};
+
+/** Lets any form add a missing client, vendor or employee on the spot. */
+export const PartyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { state } = useFinance();
+  const live = useRef(state);
+  live.current = state;
+  const [ask, setAsk] = useState<{ name: string; kind: PartyKind; area?: PermissionKey } | null>(null);
+  const answer = useRef<(name: string | null) => void>(() => {});
+  const saved = useRef<string | null>(null);
+  const close = useCallback(() => {
+    answer.current(saved.current);
+    saved.current = null;
+    answer.current = () => {};
+    setAsk(null);
+  }, []);
+  const actions = useMemo<PartyActions>(() => {
+    const add: PartyActions['add'] = (name, kind, area) =>
+      new Promise((resolve) => {
+        answer.current = resolve;
+        saved.current = null;
+        setAsk({ name: name.trim(), kind, area });
+      });
+    return { add, ensure: async (name, kind, area) => findFolder(live.current.folders, name)?.name ?? (name.trim() ? add(name, kind, area) : null) };
+  }, []);
+  const noun = ask ? PARTY_NOUN[ask.kind] : '';
+  return (
+    <PartyContext.Provider value={actions}>
+      {children}
+      <Modal open={Boolean(ask)} onClose={close} title={`Add New ${noun.charAt(0).toUpperCase()}${noun.slice(1)}`} subtitle="Saved in Folders. You stay on this entry." maxWidthClass="max-w-[480px]">
+        {ask && (
+          <FolderForm
+            key={`${ask.kind}|${ask.name}`}
+            start={{ name: ask.name, tagId: tagFor(state.tags, ask.kind) }}
+            area={ask.area}
+            onSaved={(n) => {
+              saved.current = n;
+            }}
+            onDone={close}
+          />
+        )}
+      </Modal>
+    </PartyContext.Provider>
+  );
+};

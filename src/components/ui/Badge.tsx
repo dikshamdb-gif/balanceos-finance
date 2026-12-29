@@ -68,3 +68,5 @@ export function toneForStatus(status: string): Tone {
       return 'slate';
   }
 }
+
+export const TAG_TONE = { blue: 'blue', green: 'green', amber: 'amber', purple: 'purple', rose: 'red' } as const;

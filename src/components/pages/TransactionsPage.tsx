@@ -4,13 +4,14 @@ import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import type { BorrowLendNature, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatUSD } from '../../utils/format';
-import { ExpenseForm, IncomeForm, PartyList } from '../forms/EntryForms';
+import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForTxnType } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Facts, Field, FilterSelect, FormFoot, MonthPager, OverInvoice, PageHead, Pager, RowMenu, SearchBox, Section, Segmented, Table, Tile, Two, UnderTabs, card, dangerBtn, inputCls, linkBtn, plainBtn, primaryBtn, useConfirm, useExport, usePaged, usePeriods, type Attachment } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
+import { PartyPicker, useParties } from '../ui/PartyPicker';
 
 export type EntryFormMode = 'expense' | 'income' | 'transfer' | 'employee-loan' | 'withdraw' | 'borrow' | 'lend' | 'inter-company';
 const TABS: Array<[string, string, string]> = [
@@ -97,6 +98,7 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
 
 const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone }) => {
   const { state, updateTransaction } = useFinance();
+  const { ensure } = useParties();
   const inv = t.type === 'Income' && t.currency !== 'USD' ? state.invoices.find((i) => i.id === t.invoiceId) : undefined;
   // What the invoice needs without this receipt.
   const due = inv ? round2(inv.totalAmount - inv.paidAmount + t.amount + (t.tdsAmount || 0)) : 0;
@@ -108,19 +110,20 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   return (
     <form
       className="space-y-4"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         const gst = Number(f.gst) || 0;
-        if (updateTransaction(t.id, { date: f.date, party: f.party, remarks: f.remarks, accountId: f.account, toAccountId: f.to || undefined, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id })) onDone();
+        const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor') : f.party;
+        if (!party) return;
+        if (updateTransaction(t.id, { date: f.date, party, remarks: f.remarks, accountId: f.account, toAccountId: f.to || undefined, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id })) onDone();
       }}
     >
-      <PartyList id="edit-parties" />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Transaction Date">
           <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
         </Field>
         <Field label="Vendor / Party">
-          <input required list="edit-parties" readOnly={!plain} value={f.party} onChange={(e) => set({ party: e.target.value })} />
+          <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
         </Field>
         <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
           <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
@@ -284,8 +287,14 @@ const Detail: React.FC<{ t: Transaction; onOpenInvoice: (id: string) => void; on
 
 /** One uncategorized row, finished in place. */
 const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
-  const { state, completeTransaction, setSelectedTxnId } = useFinance();
+  const { state, completeTransaction, setSelectedTxnId, pushToast } = useFinance();
+  const { ensure } = useParties();
   const [f, setF] = useState({ party: t.party, type: t.type as 'Income' | 'Expense', gst: '' });
+  const finish = async () => {
+    if (!f.party.trim()) return pushToast('Enter the party name', 'error');
+    const party = await ensure(f.party, f.type === 'Income' ? 'client' : 'vendor');
+    if (party) completeTransaction(t.id, party, f.type, Number(f.gst) || 0);
+  };
   const cell = `${inputCls} !h-[32px] !text-[12px]`;
   return (
     <tr className="[&>td]:px-4 [&>td]:py-3">
@@ -296,7 +305,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
         </button>
       </td>
       <td className="min-w-[190px]">
-        <input list="finish-parties" aria-label="Vendor or party" placeholder="Select Vendor / Party" value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} className={cell} />
+        <PartyPicker compact kind={f.type === 'Income' ? 'client' : 'vendor'} aria-label="Vendor or party" placeholder="Select Vendor / Party" value={f.party} onChange={(party) => setF((o) => ({ ...o, party }))} className={cell} />
       </td>
       <td className="min-w-[110px]">
         <select aria-label="Type" value={f.type} onChange={(e) => setF({ ...f, type: e.target.value as 'Income' | 'Expense' })} className={cell}>
@@ -315,7 +324,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
         <Amount t={{ ...t, type: f.type }} />
       </td>
       <td className="text-right">
-        <button type="button" onClick={() => completeTransaction(t.id, f.party, f.type, Number(f.gst) || 0)} className={`${primaryBtn} !h-[30px] !text-[12px]`}>
+        <button type="button" onClick={() => void finish()} className={`${primaryBtn} !h-[30px] !text-[12px]`}>
           Save
         </button>
       </td>
@@ -478,7 +487,6 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
 
         {tab === 'incomplete' ? (
           <>
-            <PartyList id="finish-parties" />
             <Table heads={['Date & Txn ID', 'Party / Vendor', 'Type', 'GST', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported rows without a party show up here." />}>
               {shown.map((t) => (
                 <FinishRow key={t.id} t={t} />
