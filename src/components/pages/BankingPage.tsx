@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, CreditCard, Landmark, Plus, Wallet } from 'lucide-react';
+import { CARDS_ON, isOffered } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
 import { IFSC_RE, cashLegs, effectOn, inPeriod } from '../../lib/ledger';
 import type { AccountType, BankAccount } from '../../types/finance';
@@ -76,8 +77,8 @@ const AccountForm: React.FC<{ account?: BankAccount; onDone: () => void }> = ({ 
       <PageHead title={account ? `Edit ${account.displayName}` : 'Add New Account'} onBack={onDone} />
       {!account && (
         <Section title="1. Select Account Type">
-          <div className="grid gap-4 sm:grid-cols-3">
-            {KINDS.map(([id, t, d, I]) => (
+          <div className={`grid gap-4 ${CARDS_ON ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+            {KINDS.filter(([id]) => isOffered({ type: id })).map(([id, t, d, I]) => (
               <button key={id} type="button" aria-pressed={type === id} onClick={() => setType(id)} className={`relative flex items-center gap-3 rounded-[8px] border p-4 text-left ${type === id ? 'border-[#0b63e5] bg-[#eff6ff]' : 'border-[#e2e8f0] hover:bg-[#f8fafc]'}`}>
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-[#e0e7ff] text-[#004cb6]">
                   <I className="h-4 w-4" />
@@ -213,6 +214,7 @@ export const BankingPage: React.FC = () => {
     const q = search.trim().toLowerCase();
     return state.accounts.filter(
       (a) =>
+        isOffered(a) &&
         (state.selectedCompanyId === 'all' || a.companyId === state.selectedCompanyId) &&
         (typeFilter === 'archived' ? a.archived : !a.archived && (typeFilter === 'all' || a.type === typeFilter)) &&
         (!q || [a.displayName, a.bankName, a.ifsc, a.custodian, a.accountNumber, a.last4].some((x) => x?.toLowerCase().includes(q)))
@@ -326,7 +328,7 @@ export const BankingPage: React.FC = () => {
     <div className="space-y-5">
       <Toolbar label="Search accounts" search={search} onSearch={setSearch}>
         <FilterSelect label="Company" value={state.selectedCompanyId} onChange={setSelectedCompanyId} options={[['all', 'All Company'], ...state.companies.map((c) => [c.id, c.name] as [string, string])]} />
-        <FilterSelect label="Account type" value={typeFilter} onChange={setTypeFilter} options={[['all', 'All Type'], ['Bank', 'Bank'], ['Cash', 'Cash'], ['Corporate Card', 'Corporate Card'], ['archived', 'Archived']]} />
+        <FilterSelect label="Account type" value={typeFilter} onChange={setTypeFilter} options={[['all', 'All Type'], ['Bank', 'Bank'], ['Cash', 'Cash'], ...(CARDS_ON ? [['Corporate Card', 'Corporate Card'] as [string, string]] : []), ['archived', 'Archived']]} />
         <button type="button" onClick={() => setTransfer({})} className={plainBtn}>
           <ArrowLeftRight className="h-4 w-4" /> Transfer
         </button>
@@ -344,7 +346,7 @@ export const BankingPage: React.FC = () => {
       <Table
         className={card}
         heads={['Account', 'Company', 'Type', 'Available Balance', 'Action>']}
-        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account, cash box or card with its opening balance." action={{ label: 'Add New', onClick: () => setForm('add') }} />)}
+        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account or cash box with its opening balance." action={{ label: 'Add New', onClick: () => setForm('add') }} />)}
       >
         {accounts.map((a) => (
           <tr key={a.id} onClick={() => setOpenId(a.id)} className={rowCls}>

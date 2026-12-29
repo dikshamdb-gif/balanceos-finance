@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { CARDS_ON } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
 import { addMonths } from '../../lib/ledger';
 import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
@@ -152,7 +153,7 @@ export const TransferForm: React.FC<FormProps & { from?: string; to?: string; am
           </Field>
           <Field label="Transfer Mode">
             <select value={f.mode} onChange={(e) => set({ mode: e.target.value })}>
-              {['NEFT / RTGS', 'IMPS', 'UPI', 'Cheque', 'Cash withdrawal', 'Cash deposit', 'Card bill payment'].map((m) => (
+              {['NEFT / RTGS', 'IMPS', 'UPI', 'Cheque', 'Cash withdrawal', 'Cash deposit', ...(CARDS_ON ? ['Card bill payment'] : [])].map((m) => (
                 <option key={m}>{m}</option>
               ))}
             </select>

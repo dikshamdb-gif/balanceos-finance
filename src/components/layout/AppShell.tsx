@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Landmark, Menu, Receipt, Users, X } from 'lucide-react';
+import { isOffered } from '../../lib/features';
 import { PAGE_PERMISSION, invoiceDue, useFinance } from '../../context/FinanceContext';
 import type { PageId } from '../../types/finance';
 import { currentMonthISO, formatINR, formatMoney, timeAgo } from '../../utils/format';
@@ -90,7 +91,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
         .slice(0, 5)
         .map((t) => ({ kind: t.type, title: t.party || t.remarks, sub: `${t.txnCode} • ${formatINR(t.amount)}`, page: 'transactions' as const, txnId: t.id })),
       ...state.invoices.filter((i) => has(i.invoiceNo, i.client)).map((i) => ({ kind: 'Invoice', title: `${i.invoiceNo} — ${i.client}`, sub: i.status === 'Paid' ? 'Paid' : `${i.status} • ${formatMoney(invoiceDue(i), i.currency)} due`, page: 'invoices' as const })),
-      ...state.accounts.filter((a) => has(a.displayName, a.bankName)).map((a) => ({ kind: a.type, title: a.displayName, sub: formatINR(a.balance), page: 'banking' as const })),
+      ...state.accounts.filter((a) => isOffered(a) && has(a.displayName, a.bankName)).map((a) => ({ kind: a.type, title: a.displayName, sub: formatINR(a.balance), page: 'banking' as const })),
       ...state.folders.filter((f) => has(f.name, f.description)).map((f) => ({ kind: 'Folder', title: f.name, sub: f.description, page: 'folders' as const })),
       ...state.facilities.filter((f) => has(f.partyName, f.code)).map((f) => ({ kind: f.nature, title: f.partyName, sub: `${f.code} • ${formatINR(f.principalAmount - f.settledAmount)} left`, page: 'borrow-lend' as const })),
       ...state.employeeLoans.filter((l) => has(l.employeeName, l.code)).map((l) => ({ kind: 'Loan', title: l.employeeName, sub: `${l.code} • ${formatINR(l.principalAmount - l.recoveredAmount)} left`, page: 'employee-loans' as const })),

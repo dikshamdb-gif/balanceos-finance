@@ -5,6 +5,8 @@
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     color: #0f172a;
     background-color: #ffffff;
+    /* The app has one light theme: a dark browser or host must not turn lists and date pickers black */
+    color-scheme: only light !important;
   }
 
   body {
@@ -49,6 +51,78 @@
     background-color: rgba(15, 23, 42, 0.5);
         overflow: hidden;
     overscroll-behavior: contain;
+  }
+}
+
+/* The open list of every dropdown. Browsers without base-select show their own list, in these colours. */
+select option,
+select optgroup {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+@supports (appearance: base-select) {
+  select,
+  ::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  select::picker-icon {
+    display: none;
+  }
+  ::picker(select) {
+    box-sizing: border-box;
+    min-width: max(anchor-size(width), 160px);
+    max-width: min(420px, calc(100vw - 16px));
+    max-height: min(320px, 60vh);
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #0f172a;
+    box-shadow: 0 10px 24px -6px rgb(15 23 42 / 0.18);
+    font: 400 13px/20px 'Inter', sans-serif;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  select option {
+    min-height: 32px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    white-space: normal;
+  }
+  select option:hover:not(:disabled),
+  select option:focus-visible {
+    background-color: #f1f5f9;
+    outline: none;
+  }
+  select option:checked {
+    background-color: #eff6ff;
+    color: #004cb6;
+    font-weight: 500;
+  }
+  select option:checked:focus-visible {
+    background-color: #dbeafe;
+  }
+  select option:disabled {
+    color: #64748b;
+  }
+  select option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: #0b63e5;
+  }
+  select optgroup {
+    font-weight: 600;
+    font-size: 12px;
+    color: #64748b;
+  }
+  select optgroup option {
+    font-size: 13px;
   }
 }
 

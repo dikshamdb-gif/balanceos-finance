@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, FileUp, Plus } from 'lucide-react';
+import { isOffered } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
@@ -177,13 +178,13 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         </Field>
         <Field label={two ? 'From Account' : 'Account'}>
           <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
+            <AccountOptions keep={t.accountId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
           </select>
         </Field>
         {two && (
           <Field label="To Account">
             <select required value={f.to} onChange={(e) => set({ to: e.target.value })}>
-              <AccountOptions />
+              <AccountOptions keep={t.toAccountId} />
             </select>
           </Field>
         )}
@@ -551,7 +552,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
         <div className="flex flex-wrap items-center justify-between gap-2 border-y border-[#e2e8f0] bg-[#f8fafc] px-4 py-4">
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <SearchBox label="Search transactions" placeholder="Search party, voucher, ref..." value={search} onChange={setSearch} />
-            <FilterSelect label="Account" value={account} onChange={setAccount} options={[['all', 'All Accounts'], ...state.accounts.map((a) => [a.id, a.displayName] as [string, string])]} className="sm:w-[178px]" />
+            <FilterSelect label="Account" value={account} onChange={setAccount} options={[['all', 'All Accounts'], ...state.accounts.filter(isOffered).map((a) => [a.id, a.displayName] as [string, string])]} className="sm:w-[178px]" />
             <FilterSelect label="Vendor or party" value={party} onChange={setParty} options={[['all', 'All Vendor/Party'], ...parties.map((p) => [p, p] as [string, string])]} className="sm:w-[146px]" />
             {tab === 'all' ? (
               <FilterSelect label="Type" value={type} onChange={setType} options={[['all', 'All Type'], ...TYPES.map((t) => [t, t] as [string, string])]} />

@@ -1,3 +1,4 @@
+import { isOffered } from './features';
 import type { AppState, BorrowLendFacility, FolderItem, PageId, Transaction } from '../types/finance';
 import { cashLegs, derive, round2 } from './ledger';
 import type { PartyKind } from './parties';
@@ -57,7 +58,7 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string): Array<{
   const money = (n: number) => `₹ ${n.toLocaleString('en-IN')} left`;
   if (pick === 'account' || pick === 'other-company')
     return s.accounts
-      .filter((a) => !a.archived && a.id !== accountId && (pick === 'account' || (a.companyId !== companyId && a.type !== 'Corporate Card')))
+      .filter((a) => !a.archived && isOffered(a) && a.id !== accountId && (pick === 'account' || (a.companyId !== companyId && a.type !== 'Corporate Card')))
       .map((a) => {
         const co = s.companies.find((c) => c.id === a.companyId)?.name || '';
         return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };

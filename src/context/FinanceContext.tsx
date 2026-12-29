@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { isOffered } from '../lib/features';
 import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
@@ -548,7 +549,7 @@ function liveAlerts(s: AppState): Array<Omit<NotificationItem, 'read'>> {
   const open = s.transactions.filter((t) => t.incomplete);
   if (open.length) add(`incomplete-${open.length}`, 'Banking & Imports', `${open.length} imported ${open.length > 1 ? 'entries need' : 'entry needs'} a party and category.`, 'transactions', open[0].date);
   for (const a of s.accounts) {
-    if (a.archived) continue;
+    if (a.archived || !isOffered(a)) continue;
     if (a.type === 'Corporate Card' && a.creditLimit && a.balance >= a.creditLimit * 0.8)
       add(`card-${a.id}`, 'Compliance', `${a.displayName} is ${Math.round((a.balance / a.creditLimit) * 100)}% used.`, 'banking', today);
     if (a.type !== 'Corporate Card' && a.balance < 0) add(`neg-${a.id}`, 'Banking & Imports', `${a.displayName} is below zero: ${formatINR(a.balance)}.`, 'banking', today);

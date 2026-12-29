@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, MoreVertical, Upload, X } from 'lucide-react';
+import { isOffered } from '../../lib/features';
 import { Icon } from './Icon';
 import { useFinance } from '../../context/FinanceContext';
 import { ATTACHMENT_ACCEPT, attachmentUrl, saveFile, uploadAttachment } from '../../lib/platform';
@@ -285,13 +286,14 @@ export function usePeriods() {
 }
 
 export const accountTail = (a: { accountNumber?: string; last4?: string }) => a.last4 || a.accountNumber?.slice(-4) || '';
-export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; companyId: string }) => boolean }> = ({ only = () => true }) => {
+/** `keep` is the account an entry already has: it stays in the list even when it is no longer offered. */
+export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; companyId: string }) => boolean; keep?: string }> = ({ only = () => true, keep }) => {
   const { state } = useFinance();
   return (
     <>
       <option value="">Choose an account</option>
       {state.accounts
-        .filter((a) => !a.archived && only(a))
+        .filter((a) => !a.archived && (isOffered(a) || a.id === keep) && only(a))
         .map((a) => (
           <option key={a.id} value={a.id}>
             {a.displayName}
