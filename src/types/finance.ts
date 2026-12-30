@@ -275,6 +275,8 @@ export interface PartnerProfile {
   monthlyLimit: number;
   annualLimit: number;
   isCurrentUser?: boolean;
+  /** Taken off the partner list. The record stays only to name their old withdrawals. */
+  removed?: boolean;
   seq?: number;
 }
 

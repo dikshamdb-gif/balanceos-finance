@@ -8,7 +8,7 @@ import type { AccountType, BankAccount } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { CompanyOptions, TransferForm, useStartCompany } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
-import { AccountOptions, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, RowMenu, SearchBox, Section, Strip, Table, Toolbar, Two, accountTail, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePeriods, useCompanySwitch } from '../ui/Kit';
+import { AccountOptions, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, RowMenu, SearchBox, Section, PagedTable, Strip, Toolbar, Two, accountTail, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useExport, usePeriods, useCompanySwitch } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const KINDS: Array<[AccountType, string, string, typeof Landmark]> = [
@@ -296,7 +296,7 @@ export const BankingPage: React.FC = () => {
           <SearchBox label="Search this account" value={find} onChange={setFind} />
           <MonthPager value={period} onChange={setPeriod} />
         </div>
-        <Table className={card} heads={['Txn Date & Voucher', 'Party / Vendor', 'Description', isCard ? 'Used after>' : 'Balance>', 'Amount>']} empty={!shown.length && <EmptyState title="No entries here" text="Try another month or search." />}>
+        <PagedTable name="entries" noun="entries" resetKey={[openId, find, period].join('|')} className={card} heads={['Txn Date & Voucher', 'Party / Vendor', 'Description', isCard ? 'Used after>' : 'Balance>', 'Amount>']} empty={!shown.length && <EmptyState title="No entries here" text="Try another month or search." />}>
           {shown.map(({ t, effect, after }) => {
             const good = isCard ? effect < 0 : effect > 0;
             return (
@@ -319,7 +319,7 @@ export const BankingPage: React.FC = () => {
               </tr>
             );
           })}
-        </Table>
+        </PagedTable>
         {modal}
       </div>
     );
@@ -345,7 +345,7 @@ export const BankingPage: React.FC = () => {
           ...(count('Corporate Card') ? [{ label: 'Card Dues', note: n('Corporate Card', 'Card'), value: formatINR(sum('Corporate Card')), color: 'text-[#b91c1c]' }] : []),
         ]}
       />
-      <Table
+      <PagedTable name="list" noun="accounts" resetKey={[search, typeFilter, state.selectedCompanyId].join('|')}
         className={card}
         heads={['Account', 'Company', 'Type', 'Available Balance', 'Action>']}
         empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account or cash box with its opening balance." action={{ label: 'Add New', onClick: () => goTo('banking', { kind: 'new', id: 'account' }) }} />)}
@@ -373,7 +373,7 @@ export const BankingPage: React.FC = () => {
             </td>
           </tr>
         ))}
-      </Table>
+      </PagedTable>
       {modal}
     </div>
   );

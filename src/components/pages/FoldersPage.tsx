@@ -8,7 +8,7 @@ import { formatDisplayDate, formatINR } from '../../utils/format';
 import { FolderForm } from '../forms/PartyDialog';
 import { Badge, TAG_TONE } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useCompanySwitch, useConfirm, usePaged, usePeriods } from '../ui/Kit';
+import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, PagedTable, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useCompanySwitch, useConfirm, usePaged, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const TagForm: React.FC<{ tag?: TagItem; onDone: () => void }> = ({ tag, onDone }) => {
@@ -57,7 +57,7 @@ const TagManager: React.FC<{ onEdit: (t: TagItem | 'new') => void }> = ({ onEdit
   const [search, setSearch] = useState('');
   const q = search.trim().toLowerCase();
   const rows = state.tags.filter((t) => !q || `${t.name} ${t.description}`.toLowerCase().includes(q));
-  const paged = usePaged(rows, 8, q);
+  const paged = usePaged(rows, 'tags', q);
   return (
     <div className="space-y-4">
       <Toolbar label="Search tags" search={search} onSearch={setSearch}>
@@ -130,7 +130,7 @@ export const FoldersPage: React.FC = () => {
   const q = search.trim().toLowerCase();
   const mine = stats.filter((x) => co === 'all' || x.folder.companyId === co);
   const rows = mine.filter(({ folder: f }) => !q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q));
-  const paged = usePaged(rows, 10, `${q}|${state.selectedCompanyId}`);
+  const paged = usePaged(rows, 'folders', `${q}|${state.selectedCompanyId}`);
   const open = stats.find((x) => x.folder.id === openId);
   useCompanySwitch(open && [open.folder.companyId], showList);
 
@@ -182,7 +182,7 @@ export const FoldersPage: React.FC = () => {
               : []),
           ]}
         />
-        <Table className={card} heads={['Transaction Date', 'Vendor / Party', 'Paid Amount', 'Inclusive GST', 'GST Amount', 'Narration / Notes', 'Attachments>']} empty={!list.length && <EmptyState title="No entries here" text="Entries appear when you use this name as the Vendor / Party." />}>
+        <PagedTable name="entries" noun="entries" resetKey={[openId, find, period].join('|')} className={card} heads={['Transaction Date', 'Vendor / Party', 'Paid Amount', 'Inclusive GST', 'GST Amount', 'Narration / Notes', 'Attachments>']} empty={!list.length && <EmptyState title="No entries here" text="Entries appear when you use this name as the Vendor / Party." />}>
           {list.map((t) => (
             <tr
               key={t.id}
@@ -202,7 +202,7 @@ export const FoldersPage: React.FC = () => {
               <td className="text-right">{t.attachmentName ? <Icon name="attachment" className="text-[#004cb6]" /> : '—'}</td>
             </tr>
           ))}
-        </Table>
+        </PagedTable>
         {modals}
       </div>
     );

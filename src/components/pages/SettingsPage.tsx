@@ -7,7 +7,7 @@ import { formatDateTime } from '../../utils/format';
 import { CompanyFields, checkCompany, emptyCompany, type CompanyDraft } from '../forms/CompanyFields';
 import { Badge, toneForStatus } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { EmptyState, Field, FilterSelect, FormFoot, PageHead, Pager, SearchBox, Table, Toggle, Two, card, linkBtn, plainBtn, primaryBtn, rowBtn, useConfirm, useExport, usePaged } from '../ui/Kit';
+import { EmptyState, Field, FilterSelect, FormFoot, PageHead, Pager, PagedTable, SearchBox, Table, Toggle, Two, card, linkBtn, plainBtn, primaryBtn, rowBtn, useConfirm, useExport, usePaged } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 type Tab = 'org' | 'withdraw' | 'users' | 'roles' | 'audit' | 'notifications';
@@ -118,11 +118,11 @@ export const SettingsPage: React.FC = () => {
   const [managing, setManaging] = useState<string | null>(null);
   const logs = state.auditLogs.filter((l) => (auditModule === 'all' || l.module === auditModule) && (!q || `${l.actor} ${l.action} ${l.details}`.toLowerCase().includes(q)));
 
-  const paged = usePaged(logs, 12, `${q}|${auditModule}`);
+  const paged = usePaged(logs, 'logs', `${q}|${auditModule}`);
   /** Role switches not saved yet, by role id. */
   const [picks, setPicks] = useState<Record<string, boolean>>({});
   const mayDraw = (r: RolePermissionMatrix) => picks[r.id] ?? r.permissions.withdrawals;
-  const partnersIn = (r: RolePermissionMatrix) => state.partners.filter((p) => roleOf(state, p) === r.name).map((p) => p.name).join(', ');
+  const partnersIn = (r: RolePermissionMatrix) => state.partners.filter((p) => !p.removed && roleOf(state, p) === r.name).map((p) => p.name).join(', ');
   const managed = state.roles.find((r) => r.id === managing);
   const head = (title: string, sub?: string, right?: React.ReactNode) => (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-6 py-4">
@@ -292,7 +292,7 @@ export const SettingsPage: React.FC = () => {
                 <Plus className="h-4 w-4" /> Invite User
               </button>
             )}
-            <Table heads={['User', 'Role', 'Company', 'Status', 'Action>']}>
+            <PagedTable name="users" noun="people" resetKey="" heads={['User', 'Role', 'Company', 'Status', 'Action>']}>
               {state.users.map((u) => (
                 <tr key={u.id} className="[&>td]:px-4 [&>td]:py-3">
                   <td>
@@ -323,7 +323,7 @@ export const SettingsPage: React.FC = () => {
                   </td>
                 </tr>
               ))}
-            </Table>
+            </PagedTable>
           </section>
         )}
 

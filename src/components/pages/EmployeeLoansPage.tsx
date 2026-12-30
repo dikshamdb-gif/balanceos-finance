@@ -7,7 +7,7 @@ import { loanInterest, loanLeft, loanTotal } from '../../lib/loanMath';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
-import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
+import { EmptyState, Facts, FilterSelect, PageHead, RowMenu, SearchBox, Section, Segmented, PagedTable, Strip, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
@@ -125,7 +125,7 @@ export const EmployeeLoansPage: React.FC = () => {
         />
         <div className={`${card} overflow-hidden`}>
           <h3 className="px-4 py-4 text-[14px] font-semibold">Repayment History & Payroll Recovery</h3>
-          <Table heads={['Txn Date & Ref', 'Channel', 'Account', 'Remarks', 'Balance Left', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
+          <PagedTable name="entries" noun="entries" resetKey={`${l.id}|${find}`} heads={['Txn Date & Ref', 'Channel', 'Account', 'Remarks', 'Balance Left', 'Amount>']} empty={!events.length && !l.openingRecovered && <EmptyState title="No repayments yet" />}>
             {events.map((e) => (
               <tr
                 key={e.id}
@@ -152,7 +152,7 @@ export const EmployeeLoansPage: React.FC = () => {
                 <td className="px-4 py-3 text-right font-medium text-[#15803d]">+ {formatINR(l.openingRecovered)}</td>
               </tr>
             )}
-          </Table>
+          </PagedTable>
         </div>
         {modal}
       </div>
@@ -174,7 +174,7 @@ export const EmployeeLoansPage: React.FC = () => {
           { label: 'Outstanding Balance', value: formatINR(due), color: 'text-[#b45309]' },
         ]}
       />
-      <Table
+      <PagedTable name="list" noun="loans" resetKey={[search, status, state.selectedCompanyId].join('|')}
         className={card}
         heads={['Loan ID', 'Employee', 'Closure', 'Loan amount', 'Outstanding', 'EMI', 'Last Entry', 'Status', 'Action>']}
         empty={!rows.length && (mine.length ? <EmptyState title="Nothing matches" text="Try another search or filter." /> : <EmptyState title="No employee loans yet" text="Add a new loan or one you have already given, then record each EMI." action={{ label: 'Add New', onClick: () => setAdding('new') }} />)}
@@ -206,7 +206,7 @@ export const EmployeeLoansPage: React.FC = () => {
             </td>
           </tr>
         ))}
-      </Table>
+      </PagedTable>
       {modal}
     </div>
   );

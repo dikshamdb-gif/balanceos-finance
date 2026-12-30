@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronLeft, ChevronRight, MoreVertical, Upload, X } from 'lucide-react';
 import { isOffered } from '../../lib/features';
 import { Icon } from './Icon';
@@ -452,37 +452,107 @@ export const Two: React.FC<{ a: React.ReactNode; b?: React.ReactNode; mono?: boo
     {b && <p className={`mt-1 text-[#475569] ${mono ? 'font-mono' : ''}`}>{b}</p>}
   </>
 );
-export function usePaged<T>(rows: T[], size: number, resetKey: string) {
-  const [held, setHeld] = useKept(`${useFinance().here.page}.paged-${size}`, { key: resetKey, page: 1 });
-  const page = held.key === resetKey ? held.page : 1;
-  const setPage = (n: number) => setHeld({ key: resetKey, page: n });
-  const pages = Math.max(1, Math.ceil(rows.length / size));
-  const at = Math.min(page, pages);
-  return { shown: rows.slice((at - 1) * size, at * size), at, pages, setPage, size, total: rows.length };
+/* Rows per page is one choice for every list, remembered in this browser. */
+const ROWS_KEY = 'balanceos_rows_per_page';
+const ROW_CHOICES = [10, 20, 50, 100];
+const rowWatchers = new Set<() => void>();
+let rowsPerPage = 20;
+try {
+  const saved = Number(localStorage.getItem(ROWS_KEY));
+  if (ROW_CHOICES.includes(saved)) rowsPerPage = saved;
+} catch {
+  /* storage is blocked: the standard size is used */
 }
+const setRowsPerPage = (n: number) => {
+  rowsPerPage = n;
+  try {
+    localStorage.setItem(ROWS_KEY, String(n));
+  } catch {
+    /* kept until the page is reloaded */
+  }
+  rowWatchers.forEach((f) => f());
+};
+const watchRows = (f: () => void) => {
+  rowWatchers.add(f);
+  return () => void rowWatchers.delete(f);
+};
+/** `name` tells the lists of one page apart. A new `resetKey` (another filter or record) starts at the first page. */
+export function usePaged<T>(rows: T[], name: string, resetKey: string) {
+  const size = useSyncExternalStore(watchRows, () => rowsPerPage);
+  // The first row on screen is kept, not the page number, so a new size stays at the same place.
+  const [held, setHeld] = useKept(`${useFinance().here.page}.paged-${name}`, { key: resetKey, first: 0 });
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const at = Math.min(Math.floor((held.key === resetKey ? held.first : 0) / size) + 1, pages);
+  return { shown: rows.slice((at - 1) * size, at * size), at, pages, setPage: (n: number) => setHeld({ key: resetKey, first: (n - 1) * size }), size, total: rows.length };
+}
+/** 1 … 4 5 6 … 12: the first, the last and the pages around this one. Null is a gap. */
+export const pageNumbers = (at: number, pages: number): Array<number | null> => {
+  const from = Math.max(2, Math.min(at - 1, pages - 4));
+  const to = Math.min(pages - 1, Math.max(at + 1, 5));
+  const mid = Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
+  // A gap of a single page shows that page.
+  const before = from === 3 ? [2] : from > 3 ? [null] : [];
+  const after = to === pages - 2 ? [pages - 1] : to < pages - 2 ? [null] : [];
+  return [1, ...before, ...mid, ...after, ...(pages > 1 ? [pages] : [])];
+};
 export const Pager: React.FC<{ p: { at: number; pages: number; setPage: (n: number) => void; size: number; total: number }; noun: string }> = ({ p, noun }) => {
+  const nav = useRef<HTMLElement>(null);
   if (!p.total) return null;
-  const from = Math.max(1, Math.min(p.at - 1, p.pages - 2));
-  const nums = Array.from({ length: Math.min(3, p.pages) }, (_, i) => from + i);
+  const go = (n: number) => {
+    p.setPage(n);
+    const list = nav.current?.parentElement;
+    if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView();
+  };
+  const step = 'flex h-8 items-center gap-1.5 rounded-[8px] border border-[#e2e8f0] bg-white px-3 hover:bg-[#f8fafc] disabled:text-[#94a3b8] disabled:hover:bg-white';
   return (
-    <nav aria-label="Pages" className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e2e8f0] px-4 py-2 text-[12px]">
-      <span className="text-[#475569]">
-        Showing {(p.at - 1) * p.size + 1}–{Math.min(p.at * p.size, p.total)} of {p.total} {noun}
-      </span>
-      <span className="flex items-center font-medium">
-        <button type="button" disabled={p.at === 1} onClick={() => p.setPage(p.at - 1)} className="flex h-8 items-center gap-2 px-3 text-[#004cb6] disabled:text-[#475569]">
-          <ChevronLeft className="h-3.5 w-3.5" /> Previous
-        </button>
-        {nums.map((n) => (
-          <button key={n} type="button" aria-current={n === p.at ? 'page' : undefined} onClick={() => p.setPage(n)} className={`h-8 w-8 rounded-[8px] ${n === p.at ? 'bg-[#004cb6] text-white' : 'hover:bg-[#f1f5f9]'}`}>
-            {n}
+    <nav ref={nav} aria-label="Pages" className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-[#e2e8f0] px-4 py-2.5 text-[12px]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[#475569]">
+        {p.total > ROW_CHOICES[0] && (
+          <label className="flex items-center gap-2">
+            Rows per page
+            <select value={p.size} onChange={(e) => setRowsPerPage(Number(e.target.value))} className="h-8 rounded-[8px] border border-[#e2e8f0] bg-white pl-2 text-[12px] font-medium text-[#0f172a]">
+              {ROW_CHOICES.map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <span>
+          Showing {(p.at - 1) * p.size + 1}–{Math.min(p.at * p.size, p.total)} of {p.total} {noun}
+        </span>
+      </div>
+      {p.pages > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+          <button type="button" disabled={p.at === 1} onClick={() => go(p.at - 1)} className={step}>
+            <ChevronLeft className="h-3.5 w-3.5" /> Back
           </button>
-        ))}
-        <button type="button" disabled={p.at === p.pages} onClick={() => p.setPage(p.at + 1)} className="flex h-8 items-center gap-2 px-3 text-[#004cb6] disabled:text-[#94a3b8]">
-          Next <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      </span>
+          {pageNumbers(p.at, p.pages).map((n, i) =>
+            n === null ? (
+              <span key={`gap-${i}`} className="w-6 text-center text-[#475569]">
+                …
+              </span>
+            ) : (
+              <button key={n} type="button" aria-label={`Page ${n}`} aria-current={n === p.at ? 'page' : undefined} onClick={() => go(n)} className={`h-8 min-w-8 rounded-[8px] border px-2 ${n === p.at ? 'border-[#004cb6] bg-[#004cb6] text-white' : 'border-[#e2e8f0] bg-white hover:bg-[#f8fafc]'}`}>
+                {n}
+              </button>
+            )
+          )}
+          <button type="button" disabled={p.at === p.pages} onClick={() => go(p.at + 1)} className={step}>
+            Next <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </nav>
+  );
+};
+/** A table that shows its rows a page at a time. */
+export const PagedTable: React.FC<React.ComponentProps<typeof Table> & { name: string; noun: string; resetKey: string }> = ({ name, noun, resetKey, className = '', children, ...table }) => {
+  const paged = usePaged(React.Children.toArray(children), name, resetKey);
+  return (
+    <div className={`${className} scroll-mt-[88px] overflow-hidden`}>
+      <Table {...table}>{paged.shown}</Table>
+      <Pager p={paged} noun={noun} />
+    </div>
   );
 };
 /** ⋮ menu. Opens in the top layer so a scrolling table never clips it. */

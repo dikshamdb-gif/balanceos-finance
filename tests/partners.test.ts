@@ -30,6 +30,14 @@ describe('who may withdraw', () => {
     const fixed = withLogin(s, { ...neha, email: 'neha@x.in', roleTitle: 'Partner' });
     expect(drawRefusal(fixed, { ...neha, email: 'neha@x.in' })).toBeUndefined();
   });
+  it('drops a removed partner everywhere, and brings them back when invited again', () => {
+    const s = { ...S, partners: S.partners.map((p) => (p.name === 'Kabir Kapoor' ? { ...p, removed: true } : p)) };
+    expect(names(activePartners(s))).toEqual(['Arjun Mehta']);
+    expect(names(drawable(s))).toEqual(['Arjun Mehta']);
+    const back = withPartner(s, 'kabir@madbrains.in');
+    expect(back.partners).toHaveLength(3);
+    expect(names(activePartners(back))).toContain('Kabir Kapoor');
+  });
   it('uses the chosen role for a partner without a login', () => {
     const neha = { name: 'Neha', email: '', roleTitle: 'Accountant' };
     expect(barredRole(S, neha)).toBe('Accountant');

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { UserPlus } from 'lucide-react';
+import { Trash2, UserPlus } from 'lucide-react';
 import { ADMIN_ROLE_ID, useFinance } from '../../context/FinanceContext';
 import { activePartners, barredRole, drawRefusal, drawable, drawingRoles, member, roleOf } from '../../lib/partners';
 import { useKept } from '../../context/trail';
@@ -8,11 +8,11 @@ import type { PartnerProfile } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR } from '../../utils/format';
 import { WithdrawForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, usageTone, useConfirm, usePeriods } from '../ui/Kit';
+import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, PagedTable, Strip, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, usageTone, useConfirm, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = ({ partner, onDone }) => {
-  const { state, savePartner, deletePartner } = useFinance();
+  const { state, savePartner } = useFinance();
   const roles = drawingRoles(state);
   /** Set when the partner is in the team: their name, email and role are kept there. */
   const known = partner && member(state, partner);
@@ -51,18 +51,13 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
         </Field>
       </div>
       <p className="text-[12px] text-[#475569]">{known ? 'Name and role are changed in Settings, Users & Access.' : 'They are added to Users & Access too, and sign in with this email to record their own withdrawals.'}</p>
-      {partner && !state.withdrawals.some((w) => w.partnerId === partner.id) && (
-        <button type="button" onClick={() => deletePartner(partner.id) && onDone()} className="text-[13px] font-medium text-[#dc2626] hover:underline">
-          Remove this partner
-        </button>
-      )}
       <FormFoot onCancel={onDone} save="Save partner" />
     </form>
   );
 };
 
 export const WithdrawalsPage: React.FC = () => {
-  const { state, isAdmin, approveWithdrawal, rejectWithdrawal, here, goTo, goBack } = useFinance();
+  const { state, isAdmin, deletePartner, approveWithdrawal, rejectWithdrawal, here, goTo, goBack } = useFinance();
   const confirm = useConfirm();
   const periods = usePeriods();
   const [search, setSearch] = useKept('withdrawals.search', '');
@@ -98,7 +93,7 @@ export const WithdrawalsPage: React.FC = () => {
   const open = cards.find((c) => c.p.id === openId);
   const tag = (pct: number) => (pct > 100 ? <Badge label="Over limit" tone="red" /> : pct >= 80 ? <Badge label={pct === 100 ? 'At limit' : 'Near limit'} tone="red" /> : <Badge label="Active" tone="green" />);
   const table = (
-    <Table
+    <PagedTable name="list" noun="withdrawals" resetKey={[openId, search, status, period, state.selectedCompanyId].join('|')}
       className={card}
       heads={['Txn Date & Ref', 'Partner', 'Account', 'Type', 'Remarks', 'Amount>']}
       empty={!rows.length && <EmptyState title="No withdrawals here" text="Change the filters, or record one with Withdraw." />}
@@ -146,7 +141,7 @@ export const WithdrawalsPage: React.FC = () => {
           </td>
         </tr>
       ))}
-    </Table>
+    </PagedTable>
   );
   const modals = (
     <>
@@ -163,10 +158,23 @@ export const WithdrawalsPage: React.FC = () => {
     const role = barredRole(state, open.p);
     return (
       <div className="space-y-5">
-        <PageHead title={open.p.name} sub={[open.p.email, roleOf(state, open.p)].filter(Boolean).join(' • ')} onBack={goBack} chips={role ? <Badge label={`${role}, not a partner`} tone="slate" /> : !member(state, open.p) ? <Badge label={open.p.email ? 'Access removed' : 'Email needed'} tone="amber" /> : tag(open.pct)}>
+        <PageHead title={open.p.name} sub={[open.p.email, roleOf(state, open.p)].filter(Boolean).join(' • ')} onBack={goBack} chips={open.p.removed ? <Badge label="Removed" tone="slate" /> : role ? <Badge label={`${role}, not a partner`} tone="slate" /> : !member(state, open.p) ? <Badge label={open.p.email ? 'Access removed' : 'Email needed'} tone="amber" /> : tag(open.pct)}>
           <SearchBox label="Search withdrawals" value={search} onChange={setSearch} />
           <MonthPager value={period} onChange={setPeriod} />
-          {isAdmin && !role && (
+          {isAdmin && !open.p.removed && (
+            <button
+              type="button"
+              className={`${plainBtn} !text-[#dc2626]`}
+              onClick={async () => {
+                const kept = state.withdrawals.some((w) => w.partnerId === open.p.id) ? ' Their old withdrawals stay in the list, so bank balances do not change.' : '';
+                const login = member(state, open.p) ? ' Their login stays in Settings, Users & Access.' : '';
+                if (await confirm({ title: `Remove ${open.p.name}?`, text: `They leave the partner list and nothing more can be withdrawn in their name.${kept}${login}`, confirmLabel: 'Remove partner', danger: true })) if (deletePartner(open.p.id)) goBack();
+              }}
+            >
+              <Trash2 className="h-4 w-4" /> Remove
+            </button>
+          )}
+          {isAdmin && !role && !open.p.removed && (
             <button type="button" onClick={() => setEditing(open.p)} className={plainBtn}>
               {member(state, open.p) ? 'Edit Limit' : open.p.email ? 'Give Access' : 'Add Email'}
             </button>

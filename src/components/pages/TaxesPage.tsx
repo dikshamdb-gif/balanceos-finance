@@ -27,7 +27,7 @@ export const TaxesPage: React.FC = () => {
   const net = sum('GST Output') - sum('GST Input');
 
   const label = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const paged = usePaged(rows, 10, [search, kind, period, state.selectedCompanyId].join('|'));
+  const paged = usePaged(rows, 'list', [search, kind, period, state.selectedCompanyId].join('|'));
   const gst = (e: (typeof rows)[number]) => (e.kind.startsWith('GST') ? e.tax : 0);
   const tds = (e: (typeof rows)[number]) => (e.kind.startsWith('TDS') ? e.tax : 0);
   const all = (f: (e: (typeof rows)[number]) => number) => formatINR(rows.reduce((n, e) => n + f(e), 0));

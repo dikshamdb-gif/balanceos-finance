@@ -535,7 +535,7 @@ export const InvoicesPage: React.FC = () => {
   const payments = inv ? state.transactions.filter((t) => t.invoiceId === inv.id) : [];
   const tdsOf = (id: string) => state.transactions.reduce((n, t) => (t.invoiceId === id ? n + (t.tdsAmount || 0) : n), 0);
   useCompanySwitch(inv && [inv.companyId], showList);
-  const paged = usePaged(rows, 10, [search, status, period, state.selectedCompanyId].join('|'));
+  const paged = usePaged(rows, 'list', [search, status, period, state.selectedCompanyId].join('|'));
   const remove = async (i: Invoice) => {
     if (await confirm({ title: `Delete ${i.invoiceNo}?`, text: 'This can not be undone.', confirmLabel: 'Delete invoice', danger: true })) if (deleteInvoice(i.id) && inv) goBack();
   };

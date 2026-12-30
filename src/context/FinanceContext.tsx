@@ -1461,30 +1461,34 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, approve ? 'Approved and paid' : 'Request rejected', approve ? 'success' : 'info');
   };
 
-  const savePartner: FinanceContextValue['savePartner'] = (p, id) => {
+  const savePartner: FinanceContextValue['savePartner'] = (p, editing) => {
     const name = p.name.trim();
     const email = p.email.trim().toLowerCase();
     let invited = false;
     return change('settings', (s) => {
       if (!name) return 'Enter the partner name';
       if (!/^\S+@\S+\.\S+$/.test(email)) return 'Enter a valid email';
-      const twin = s.partners.find((x) => x.id !== id && (same(x.email, email) || (!id && same(x.name, name) && !x.email)));
-      if (twin && !barredRole(s, twin)) return `${twin.name} is already a partner`;
+      const twin = s.partners.find((x) => x.id !== editing && (same(x.email, email) || (!editing && same(x.name, name) && !x.email)));
+      // Someone who was removed comes back to their own record and history.
+      const id = editing || (twin?.removed ? twin.id : undefined);
+      if (twin && !twin.removed && !barredRole(s, twin)) return `${twin.name} is already a partner`;
       const known = member(s, p);
       if (known && known.role !== p.roleTitle) return `${known.name} is in the team as ${known.role}. Change the role in Settings, Users & Access`;
       const role = barredRole(s, p);
       if (role) return `${role} can not withdraw. Allow the role in Settings, Withdrawal Policy`;
       if (!(p.monthlyLimit >= 0)) return 'Enter a valid limit';
-      const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name, email } : x)) : [...s.partners, { ...p, name, email, id: uid('part'), seq: seqNow() }];
+      const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name, email, removed: undefined } : x)) : [...s.partners, { ...p, name, email, id: uid('part'), seq: seqNow() }];
       const next = withLogin({ ...s, partners }, { ...p, email });
       invited = next.users !== s.users;
-      return audit(next, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${name} as ${p.roleTitle}, limit ${formatINR(p.monthlyLimit)} a month${invited ? `, signs in with ${email}` : ''}.`);
+      return audit(next, 'Withdrawals', editing ? 'Partner updated' : 'Partner added', `${name} as ${p.roleTitle}, limit ${formatINR(p.monthlyLimit)} a month${invited ? `, signs in with ${email}` : ''}.`);
     }, () => (invited ? `Partner saved. ${name} can sign in here with ${email}` : 'Partner saved'));
   };
   const deletePartner = (id: string) =>
     change('settings', (s) => {
-      if (s.withdrawals.some((w) => w.partnerId === id)) return 'This partner has withdrawals, so the record must stay';
-      return audit({ ...s, partners: s.partners.filter((p) => p.id !== id) }, 'Withdrawals', 'Partner removed', s.partners.find((p) => p.id === id)?.name || '');
+      if (s.withdrawals.some((w) => w.partnerId === id && w.status === 'Pending Approval')) return 'Approve or reject their waiting withdrawal first';
+      // Old withdrawals moved real money, so they stay and keep the name.
+      const used = s.withdrawals.some((w) => w.partnerId === id);
+      return audit({ ...s, partners: used ? s.partners.map((p) => (p.id === id ? { ...p, removed: true } : p)) : s.partners.filter((p) => p.id !== id) }, 'Withdrawals', 'Partner removed', s.partners.find((p) => p.id === id)?.name || '');
     }, 'Partner removed', 'info');
 
   /* ---------- Folders & tags ---------- */
@@ -1621,7 +1625,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!r) return s;
       if (id === ADMIN_ROLE_ID) return 'Founder / Admin can not be deleted';
       if (s.users.some((u) => u.role === r.name)) return 'People still have this role. Change their role first.';
-      if (s.partners.some((p) => roleOf(s, p) === r.name)) return 'A partner still has this role. Change their role first.';
+      if (s.partners.some((p) => !p.removed && roleOf(s, p) === r.name)) return 'A partner still has this role. Change their role first.';
       return audit({ ...s, roles: s.roles.filter((x) => x.id !== id) }, 'Settings', 'Role deleted', r.name);
     }, 'Role deleted', 'info');
   const toggleNotificationPref = (id: string, channel: 'web' | 'email') =>

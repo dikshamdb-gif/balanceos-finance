@@ -517,7 +517,7 @@ export const TransactionsPage: React.FC = () => {
   );
   const key = [tab, account, type, party, by, period, search, co].join('|');
   useEffect(() => setPicked([]), [key]);
-  const paged = usePaged(rows, 10, key);
+  const paged = usePaged(rows, 'list', key);
   const shown = paged.shown;
   const sum = (x: TransactionType, keep: (t: Transaction) => boolean = () => true) => formatINR(inScope.filter((t) => t.type === x && keep(t)).reduce((n, t) => n + t.amount, 0));
   const waiting = mine.filter((t) => t.incomplete).length;

@@ -7,7 +7,7 @@ import { loanInterest, loanLeft, loanPaid, loanTotal } from '../../lib/loanMath'
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { FacilityEventForm, FacilityForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, Strip, Table, Tile, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
+import { Bar, EmptyState, Facts, FilterSelect, PageHead, RowMenu, Section, Segmented, PagedTable, Strip, Tile, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, useCompanySwitch } from '../ui/Kit';
 import { Icon } from '../ui/Icon';
 import { Modal } from '../ui/Modal';
 
@@ -146,7 +146,7 @@ export const BorrowLendPage: React.FC = () => {
             <h3 className="text-[14px] font-semibold">{w.history}</h3>
             <span className="text-[12px] text-[#475569]">{f.events.length} entries</span>
           </div>
-          <Table heads={['Txn Date & Ref', 'Account', 'Amount', 'Balance Left', 'Remarks', 'Type>']}>
+          <PagedTable name="entries" noun="entries" resetKey={String(openId)} heads={['Txn Date & Ref', 'Account', 'Amount', 'Balance Left', 'Remarks', 'Type>']}>
             {history.map((e) => (
               <tr
                 key={e.id}
@@ -167,7 +167,7 @@ export const BorrowLendPage: React.FC = () => {
                 </td>
               </tr>
             ))}
-          </Table>
+          </PagedTable>
         </div>
         {modal}
       </div>
@@ -190,7 +190,7 @@ export const BorrowLendPage: React.FC = () => {
           { label: 'Internal Company Transfers', value: sum('Inter-Company') },
         ]}
       />
-      <Table
+      <PagedTable name="list" noun="records" resetKey={[search, nature, status, state.selectedCompanyId].join('|')}
         className={card}
         heads={['ID', 'Party', 'Nature', 'Total', 'Settled', 'Outstanding', 'Status', 'Action>']}
         empty={!rows.length && (mine.length ? <EmptyState title="Nothing matches" text="Try another search or filter." /> : <EmptyState title="Nothing borrowed or lent yet" text="Record a loan you took, money you lent, or an advance between your companies." action={{ label: 'Create New', onClick: () => setCreating('Borrowing') }} />)}
@@ -222,7 +222,7 @@ export const BorrowLendPage: React.FC = () => {
             </td>
           </tr>
         ))}
-      </Table>
+      </PagedTable>
       {modal}
     </div>
   );

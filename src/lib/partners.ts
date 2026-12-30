@@ -23,10 +23,11 @@ export const barredRole = (s: People, p: Who) => {
   return role && !role.permissions.withdrawals ? name : undefined;
 };
 export const drawingRoles = (s: { roles: RolePermissionMatrix[] }) => s.roles.filter((r) => r.permissions.withdrawals);
-export const activePartners = (s: People) => s.partners.filter((p) => !barredRole(s, p));
+export const activePartners = (s: People) => s.partners.filter((p) => !p.removed && !barredRole(s, p));
 
 /** Why the signed-in person can not record a withdrawal for this partner. Undefined means they can. */
 export function drawRefusal(s: People, p: PartnerProfile): string | undefined {
+  if (p.removed) return `${p.name} is no longer a partner`;
   const role = barredRole(s, p);
   if (role) return `${p.name} is ${role}, a role that can not withdraw`;
   if (!member(s, p)) return `${p.name} is not in Users & Access. Open the partner in Withdrawals and add their email first`;
@@ -46,7 +47,7 @@ export function withPartner(s: AppState, email: string): AppState {
   const u = s.users.find((x) => clean(x.email) === clean(email));
   if (!u || !allows(s, u.role, 'withdrawals')) return s;
   const p = s.partners.find((x) => member(s, x)?.id === u.id);
-  if (p) return clean(p.email) ? s : { ...s, partners: s.partners.map((x) => (x.id === p.id ? { ...x, email: u.email, roleTitle: u.role } : x)) };
+  if (p) return clean(p.email) && !p.removed ? s : { ...s, partners: s.partners.map((x) => (x.id === p.id ? { ...x, email: u.email, roleTitle: u.role, removed: undefined } : x)) };
   if (allows(s, u.role, 'settings')) return s;
   const limit = s.withdrawalPolicy.globalMonthlyLimit;
   return { ...s, partners: [...s.partners, { id: uid('part'), name: u.name, email: u.email, roleTitle: u.role, monthlyLimit: limit, annualLimit: limit * 12, seq: Date.now() }] };
