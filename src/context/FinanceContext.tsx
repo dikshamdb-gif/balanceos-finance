@@ -7,6 +7,7 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
+import { barredRole, drawRefusal } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
@@ -462,6 +463,8 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   if (c.kind === 'withdraw') {
     const p = s.partners.find((x) => x.id === c.target);
     if (!p) return 'Choose the partner';
+    const no = drawRefusal(s, p);
+    if (no) return no;
     // The money has already left the bank, so this is a record and not a request.
     const w = { id: uid('wd'), partnerId: p.id, companyId: l.companyId, date: l.date, amount: l.amount, withdrawalType: 'Monthly Drawing', accountId: l.accountId, utr: l.utr, remarks: l.remarks, status: 'Completed' as const, seq: seqNow() };
     const limit = p.monthlyLimit || s.withdrawalPolicy.globalMonthlyLimit;
@@ -1417,6 +1420,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return change('withdrawals', (s) => {
       const p = s.partners.find((x) => x.id === i.partnerId);
       if (!p) return 'Choose a partner';
+      const no = drawRefusal(s, p);
+      if (no) return no;
       if (!(i.amount > 0)) return 'Enter an amount above zero';
       if (!isDate(i.date)) return 'Enter a date';
       if (!i.accountId) return 'Choose an account';
@@ -1445,6 +1450,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return change('withdrawals', (s) => {
       const w = s.withdrawals.find((x) => x.id === id);
       if (!w || w.status !== 'Pending Approval') return 'Someone has already decided this request';
+      const p = s.partners.find((x) => x.id === w.partnerId);
+      const no = approve && p && drawRefusal(s, p);
+      if (no) return no;
       const done = { ...w, status: approve ? ('Completed' as const) : ('Rejected' as const), decidedBy: s.currentUser.name };
       const next: AppState = { ...s, withdrawals: s.withdrawals.map((x) => (x.id === id ? done : x)) };
       return audit(approve ? addTxns(next, [withdrawalTxn(s, w)]) : next, 'Withdrawals', approve ? 'Withdrawal approved' : 'Withdrawal rejected', `${s.partners.find((p) => p.id === w.partnerId)?.name || 'Partner'} ${formatINR(w.amount)}.`);
@@ -1454,6 +1462,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const savePartner: FinanceContextValue['savePartner'] = (p, id) =>
     change('settings', (s) => {
       if (!p.name.trim()) return 'Enter the partner name';
+      const role = barredRole(s, p);
+      if (role) return `${p.name.trim()} is ${role} in the team. Give them the Partner role in Settings first`;
       if (!(p.monthlyLimit >= 0)) return 'Enter a valid limit';
       const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name: p.name.trim() } : x)) : [...s.partners, { ...p, name: p.name.trim(), id: uid('part'), seq: seqNow() }];
       return audit({ ...s, partners }, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${p.name.trim()}, limit ${formatINR(p.monthlyLimit)} a month.`);

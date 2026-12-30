@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Landmark, Menu, Receipt, Users, X } from 'lucide-react';
 import { forgetFilters, type View } from '../../context/trail';
+import { activePartners } from '../../lib/partners';
 import { loanLeft } from '../../lib/loanMath';
 import { isOffered } from '../../lib/features';
 import { PAGE_PERMISSION, invoiceDue, useFinance } from '../../context/FinanceContext';
@@ -58,7 +59,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
   const { state, here, goTo, setSelectedCompanyId, notifications, can, sync, storageBlocked, markNotificationRead, markAllNotificationsRead } = useFinance();
   const [drawer, setDrawer] = useState(false);
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState<'search' | 'bell' | 'plus' | null>(null);
+  const [open, setOpen] = useState<'search' | 'bell' | 'plus' | 'partners' | null>(null);
 
   const activePage = here.page;
   const unread = notifications.filter((n) => !n.read).length;
@@ -76,12 +77,12 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
 
   const partners = useMemo(
     () =>
-      state.partners.slice(0, 3).map((p) => {
+      activePartners(state).map((p) => {
         const drawn = state.withdrawals.filter((w) => w.partnerId === p.id && w.status === 'Completed' && w.date.startsWith(month)).reduce((s, w) => s + w.amount, 0);
         const cap = p.monthlyLimit || state.withdrawalPolicy.globalMonthlyLimit;
         return { id: p.id, name: p.email.toLowerCase() === state.currentUser.email.toLowerCase() ? 'You' : p.name, drawn, cap, pct: cap > 0 ? Math.round((drawn / cap) * 100) : 0 };
       }),
-    [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, state.currentUser.email, month]
+    [state, month]
   );
 
   const results = useMemo(() => {
@@ -163,6 +164,17 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
     </div>
   );
 
+  const usage = (p: (typeof partners)[number]) => (
+    <button key={p.id} type="button" onClick={() => go('withdrawals')} className={`h-10 w-[136px] shrink-0 rounded-[8px] border px-[6px] text-left ${usageTone(p.pct).box} ${usageTone(p.pct).hover}`}>
+      <span className="flex justify-between gap-2 text-[10px] font-medium leading-[14px]">
+        <span className="truncate">{p.name}</span>
+        <span className={`shrink-0 ${usageTone(p.pct).text}`}>{formatINR(p.drawn)}</span>
+      </span>
+      <span className="block text-[8px] leading-[13px] text-[#475569]">
+        {p.pct}% of {formatINR(p.cap)} monthly limit
+      </span>
+    </button>
+  );
   const pop = 'absolute right-0 top-[42px] z-40 rounded-[8px] border border-[#e2e8f0] bg-white p-1 shadow-lg';
   return (
     <div className="flex min-h-screen bg-white">
@@ -194,17 +206,15 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
           <div className="flex min-w-0 flex-1 items-center justify-end gap-2.5">
             {allowed('withdrawals') && (
               <div className="hidden gap-2 xl:flex">
-                {partners.map((p) => (
-                  <button key={p.id} type="button" onClick={() => go('withdrawals')} className={`h-10 w-[136px] rounded-[8px] border px-[6px] text-left ${usageTone(p.pct).box} ${usageTone(p.pct).hover}`}>
-                    <span className="flex justify-between gap-2 text-[10px] font-medium leading-[14px]">
-                      <span className="truncate">{p.name}</span>
-                      <span className={`shrink-0 ${usageTone(p.pct).text}`}>{formatINR(p.drawn)}</span>
-                    </span>
-                    <span className="block text-[8px] leading-[13px] text-[#475569]">
-                      {p.pct}% of {formatINR(p.cap)} monthly limit
-                    </span>
-                  </button>
-                ))}
+                {partners.slice(0, 3).map(usage)}
+                {partners.length > 3 && (
+                  <div className="relative">
+                    <button type="button" aria-label={`${partners.length - 3} more partners`} aria-expanded={open === 'partners'} onClick={() => setOpen(open === 'partners' ? null : 'partners')} className="h-10 rounded-[8px] border border-[#e2e8f0] px-2.5 text-[12px] font-semibold text-[#004cb6] hover:bg-[#f8fafc]">
+                      +{partners.length - 3}
+                    </button>
+                    {open === 'partners' && <div className={`${pop} flex max-h-[60vh] flex-col gap-1.5 overflow-y-auto !p-2`}>{partners.slice(3).map(usage)}</div>}
+                  </div>
+                )}
               </div>
             )}
             <div className="relative min-w-0 max-w-[250px] flex-1">

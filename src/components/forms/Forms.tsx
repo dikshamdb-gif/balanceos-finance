@@ -4,6 +4,7 @@ import { CARDS_ON } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
 import { addMonths } from '../../lib/ledger';
 import { interestAfter, interestFor, loanInterest, loanLeft } from '../../lib/loanMath';
+import { drawable } from '../../lib/partners';
 import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
@@ -704,7 +705,8 @@ export const WithdrawForm: React.FC<FormProps & { partnerId?: string }> = ({ onD
   const company = useStartCompany();
   const account = useStartAccount();
   const accountFor = useAccountFor();
-  const [f, setF] = useState({ partner: partnerId || state.partners[0]?.id || '', amount: '', type: 'Monthly Drawing', account, company, date: todayISO(), utr: '', remarks: '' });
+  const people = drawable(state);
+  const [f, setF] = useState({ partner: people.find((p) => p.id === partnerId)?.id || people[0]?.id || '', amount: '', type: 'Monthly Drawing', account, company, date: todayISO(), utr: '', remarks: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const page = Boolean(tabs);
   const usage = (id: string) => {
@@ -750,7 +752,7 @@ export const WithdrawForm: React.FC<FormProps & { partnerId?: string }> = ({ onD
       {!page && (
         <Group page={false} title="1. Select Partner">
           <div className="grid gap-2.5 sm:grid-cols-3">
-            {state.partners.map((p) => (
+            {people.map((p) => (
               <button key={p.id} type="button" aria-pressed={f.partner === p.id} onClick={() => set({ partner: p.id })} className={`min-w-0 rounded-[8px] border p-3 text-left ${f.partner === p.id ? 'border-[#0b63e5] bg-[#eff6ff]' : 'border-[#e2e8f0]'}`}>
                 <p className="truncate text-[13px] font-semibold">{p.name}</p>
                 <p className="mt-0.5 text-[11px] text-[#475569]">Rem. Limit: {formatINR(usage(p.id).left)}</p>
@@ -762,9 +764,9 @@ export const WithdrawForm: React.FC<FormProps & { partnerId?: string }> = ({ onD
       <Group page={page} title={page ? undefined : '2. Withdrawal Details'}>
         <div className="grid gap-4 sm:grid-cols-2">
           {page && (
-            <Field label="Partner / Founder" hint={state.partners.length ? undefined : 'Add a partner on the Withdrawals page first.'}>
+            <Field label="Partner / Founder" hint={people.length ? undefined : 'Add a partner on the Withdrawals page first.'}>
               <select required value={f.partner} onChange={(e) => set({ partner: e.target.value })}>
-                {state.partners.map((p) => (
+                {people.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} (Rem. Limit: {formatINR(usage(p.id).left)})
                   </option>

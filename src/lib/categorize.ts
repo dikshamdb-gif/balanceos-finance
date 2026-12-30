@@ -2,6 +2,7 @@ import { isOffered } from './features';
 import type { AppState, FolderItem, PageId, Transaction } from '../types/finance';
 import { cashLegs, derive } from './ledger';
 import { loanLeft } from './loanMath';
+import { drawRefusal } from './partners';
 import type { PartyKind } from './parties';
 
 /** Everything a bank line can turn out to be. The direction is which way money moved in that bank account. */
@@ -50,7 +51,7 @@ export const KIND_LIST = Object.keys(KINDS) as BankKind[];
 export const startChoice = (kind: BankKind): BankChoice => ({ kind, party: '', target: '', extra: '', invoiceId: '' });
 export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.trim() : c.target);
 
-type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies'>;
+type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies' | 'users' | 'roles' | 'currentUser'>;
 /** What the second box offers for a kind that points at an existing record of the account's company. `name` is what to look for in a narration; `keep` is the record already chosen. */
 export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = ''): Array<{ id: string; label: string; name: string; left?: number }> {
   const { pick } = KINDS[kind];
@@ -64,7 +65,7 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = '
         const co = s.companies.find((c) => c.id === a.companyId)?.name || '';
         return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };
       });
-  if (pick === 'partner') return s.partners.map((p) => ({ id: p.id, label: p.name, name: p.name }));
+  if (pick === 'partner') return s.partners.filter((p) => p.id === keep || !drawRefusal(s, p)).map((p) => ({ id: p.id, label: p.name, name: p.name }));
   if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active' && own(l)).map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(loanLeft(l))})`, name: l.employeeName, left: loanLeft(l) }));
   if (pick === 'facility')
     return s.facilities

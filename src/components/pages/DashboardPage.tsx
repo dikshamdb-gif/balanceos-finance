@@ -3,6 +3,7 @@ import { Building2, Calendar, FileUp, Landmark, Receipt, SlidersHorizontal } fro
 import { useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import { inPeriod } from '../../lib/ledger';
+import { activePartners } from '../../lib/partners';
 import { loanLeft } from '../../lib/loanMath';
 import { receivables as openInvoices, taxEntries } from '../../lib/reports';
 import type { PageId } from '../../types/finance';
@@ -249,7 +250,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
   }, [state, compFilter]);
 
   const partnerRows = useMemo(() => {
-    return state.partners.map((p) => {
+    return activePartners(state).map((p) => {
       const cap = p.monthlyLimit || state.withdrawalPolicy.globalMonthlyLimit;
       const drawn = state.withdrawals
         .filter((w) => w.partnerId === p.id && w.status === 'Completed' && w.date.startsWith(activeMonthForCap))
@@ -257,7 +258,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       const pct = cap > 0 ? Math.round((drawn / cap) * 100) : 0;
       return { ...p, drawn, cap, pct };
     });
-  }, [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, activeMonthForCap]);
+  }, [state, activeMonthForCap]);
 
   const go = (page: PageId) => () => goTo(page);
 
@@ -440,8 +441,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
           )}
           {show('Partner Withdrawals') && (
             <Widget title="Partner Withdrawals" link="View All →" onLink={go('withdrawals')}>
-              <div className="space-y-1.5">
-                {partnerRows.slice(0, 3).map((p) => (
+              <div className="mb-2 max-h-[330px] space-y-1.5 overflow-y-auto">
+                {partnerRows.map((p) => (
                   <div key={p.id} className={`rounded-[8px] border px-2 py-1.5 ${usageTone(p.pct).box}`}>
                     <p className="flex justify-between gap-2 text-[12px] font-medium leading-[16px]">
                       <span className="truncate">

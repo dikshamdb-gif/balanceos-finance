@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { activePartners, barredRole, drawRefusal, drawable } from '../../lib/partners';
 import { useKept } from '../../context/trail';
 import { inPeriod } from '../../lib/ledger';
 import type { PartnerProfile } from '../../types/finance';
@@ -69,6 +70,8 @@ export const WithdrawalsPage: React.FC = () => {
       }),
     [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, month]
   );
+  const active = new Set(activePartners(state).map((p) => p.id));
+  const listed = cards.filter((c) => active.has(c.p.id));
   const nameOf = (id: string) => state.partners.find((p) => p.id === id)?.name || '—';
   const q = search.trim().toLowerCase();
   const rows = state.withdrawals.filter(
@@ -143,20 +146,23 @@ export const WithdrawalsPage: React.FC = () => {
     </>
   );
 
-  if (open)
+  if (open) {
+    const role = barredRole(state, open.p);
     return (
       <div className="space-y-5">
-        <PageHead title={open.p.name} sub={[open.p.email, open.p.roleTitle].filter(Boolean).join(' • ')} onBack={goBack} chips={tag(open.pct)}>
+        <PageHead title={open.p.name} sub={[open.p.email, open.p.roleTitle].filter(Boolean).join(' • ')} onBack={goBack} chips={role ? <Badge label={`${role}, not a partner`} tone="slate" /> : tag(open.pct)}>
           <SearchBox label="Search withdrawals" value={search} onChange={setSearch} />
           <MonthPager value={period} onChange={setPeriod} />
-          {isAdmin && (
+          {isAdmin && !role && (
             <button type="button" onClick={() => setEditing(open.p)} className={plainBtn}>
               Edit Limit
             </button>
           )}
-          <button type="button" onClick={() => setPaying(true)} className={primaryBtn}>
-            Withdraw
-          </button>
+          {!drawRefusal(state, open.p) && (
+            <button type="button" onClick={() => setPaying(true)} className={primaryBtn}>
+              Withdraw
+            </button>
+          )}
         </PageHead>
         <Strip
           items={[
@@ -176,6 +182,7 @@ export const WithdrawalsPage: React.FC = () => {
         {modals}
       </div>
     );
+  }
 
   return (
     <div className="space-y-5">
@@ -186,17 +193,17 @@ export const WithdrawalsPage: React.FC = () => {
             <UserPlus className="h-4 w-4" /> Add Partner
           </button>
         )}
-        <button type="button" onClick={() => setPaying(true)} disabled={!state.partners.length} className={primaryBtn}>
+        <button type="button" onClick={() => setPaying(true)} disabled={!drawable(state).length} className={primaryBtn}>
           Withdraw
         </button>
       </Toolbar>
-      {!cards.length ? (
+      {!listed.length ? (
         <div className={card}>
           <EmptyState title="Add your partners first" text="Each partner gets a monthly limit. Withdrawals above it wait for approval." action={isAdmin ? { label: 'Add Partner', onClick: () => setEditing('new') } : undefined} />
         </div>
       ) : (
         <div className={`${card} grid p-2 md:grid-cols-2 xl:grid-cols-3`}>
-          {cards.map(({ p, limit, drawn, left, pct }) => (
+          {listed.map(({ p, limit, drawn, left, pct }) => (
             <button key={p.id} type="button" onClick={() => setOpenId(p.id)} className="min-w-0 rounded-[8px] p-4 text-left hover:bg-[#f8fafc]">
               <span className="flex items-start justify-between gap-2">
                 <span className="min-w-0">
