@@ -50,7 +50,7 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
           <input type="number" min="1" required value={f.limit} onChange={(e) => set({ limit: e.target.value })} />
         </Field>
       </div>
-      <p className="text-[12px] text-[#475569]">{known ? 'Name and role are changed in Settings, Users & Access.' : 'They are added to Users & Access too, and sign in with this email to record their own withdrawals.'}</p>
+      <p className="text-[12px] text-[#475569]">{known ? 'Change their name or role, or remove them, in Settings, Users & Access.' : 'They are added to Users & Access too, and sign in with this email to record their own withdrawals.'}</p>
       <FormFoot onCancel={onDone} save="Save partner" />
     </form>
   );
@@ -161,14 +161,13 @@ export const WithdrawalsPage: React.FC = () => {
         <PageHead title={open.p.name} sub={[open.p.email, roleOf(state, open.p)].filter(Boolean).join(' • ')} onBack={goBack} chips={open.p.removed ? <Badge label="Removed" tone="slate" /> : role ? <Badge label={`${role}, not a partner`} tone="slate" /> : !member(state, open.p) ? <Badge label={open.p.email ? 'Access removed' : 'Email needed'} tone="amber" /> : tag(open.pct)}>
           <SearchBox label="Search withdrawals" value={search} onChange={setSearch} />
           <MonthPager value={period} onChange={setPeriod} />
-          {isAdmin && !open.p.removed && (
+          {isAdmin && !open.p.removed && !member(state, open.p) && (
             <button
               type="button"
               className={`${plainBtn} !text-[#dc2626]`}
               onClick={async () => {
                 const kept = state.withdrawals.some((w) => w.partnerId === open.p.id) ? ' Their old withdrawals stay in the list, so bank balances do not change.' : '';
-                const login = member(state, open.p) ? ' Their login stays in Settings, Users & Access.' : '';
-                if (await confirm({ title: `Remove ${open.p.name}?`, text: `They leave the partner list and nothing more can be withdrawn in their name.${kept}${login}`, confirmLabel: 'Remove partner', danger: true })) if (deletePartner(open.p.id)) goBack();
+                if (await confirm({ title: `Remove ${open.p.name}?`, text: `They leave the partner list and nothing more can be withdrawn in their name.${kept}`, confirmLabel: 'Remove partner', danger: true })) if (deletePartner(open.p.id)) goBack();
               }}
             >
               <Trash2 className="h-4 w-4" /> Remove

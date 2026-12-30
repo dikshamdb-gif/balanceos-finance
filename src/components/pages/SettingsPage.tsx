@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { ADMIN_ROLE_ID, useFinance, type PermissionKey } from '../../context/FinanceContext';
-import { drawingRoles, roleOf } from '../../lib/partners';
+import { activePartners, drawingRoles, member, roleOf } from '../../lib/partners';
 import type { Company, RolePermissionMatrix, UserItem } from '../../types/finance';
 import { formatDateTime } from '../../utils/format';
 import { CompanyFields, checkCompany, emptyCompany, type CompanyDraft } from '../forms/CompanyFields';
@@ -311,7 +311,7 @@ export const SettingsPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          if (await confirm({ title: `Remove access for ${u.name}?`, text: 'They can no longer sign in. Entries they made stay.', confirmLabel: 'Remove Access', danger: true })) removeUser(u.id);
+                          if (await confirm({ title: `Remove access for ${u.name}?`, text: `They can no longer sign in.${activePartners(state).some((p) => member(state, p)?.id === u.id) ? ' They also leave Withdrawals as a partner; old withdrawals stay so bank balances do not change.' : ' Entries they made stay.'}`, confirmLabel: 'Remove Access', danger: true })) removeUser(u.id);
                         }}
                         className="ml-4 text-[12px] font-medium text-[#b91c1c] hover:underline"
                       >

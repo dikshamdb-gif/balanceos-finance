@@ -55,3 +55,9 @@ export function withPartner(s: AppState, email: string): AppState {
 /** The same for everyone whose role was allowed to withdraw just now. */
 export const withRolePartners = (was: AppState, next: AppState) =>
   next.users.filter((u) => allows(next, u.role, 'withdrawals') && !allows(was, u.role, 'withdrawals')).reduce((s, u) => withPartner(s, u.email), next);
+/** Takes partners off the list. Old withdrawals moved real money, so a partner who has any keeps a hidden record that names them. */
+export function dropPartners(s: AppState, gone: (p: PartnerProfile) => boolean): AppState {
+  const used = (p: PartnerProfile) => s.withdrawals.some((w) => w.partnerId === p.id);
+  return { ...s, partners: s.partners.filter((p) => !gone(p) || used(p)).map((p) => (gone(p) ? { ...p, removed: true } : p)) };
+}
+export const hasWaiting = (s: AppState, gone: (p: PartnerProfile) => boolean) => s.withdrawals.some((w) => w.status === 'Pending Approval' && s.partners.some((p) => p.id === w.partnerId && gone(p)));

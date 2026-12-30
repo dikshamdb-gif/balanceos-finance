@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE as S } from '../src/data/seedData';
 import { targetsFor } from '../src/lib/categorize';
-import { activePartners, barredRole, drawRefusal, drawable, drawingRoles, withLogin, withPartner, withRolePartners } from '../src/lib/partners';
+import { activePartners, barredRole, drawRefusal, drawable, dropPartners, drawingRoles, withLogin, withPartner, withRolePartners } from '../src/lib/partners';
 
 const by = (n: string) => S.partners.find((p) => p.name === n)!;
 const as = (email: string) => {
@@ -37,6 +37,13 @@ describe('who may withdraw', () => {
     const back = withPartner(s, 'kabir@madbrains.in');
     expect(back.partners).toHaveLength(3);
     expect(names(activePartners(back))).toContain('Kabir Kapoor');
+  });
+  it('forgets a partner without withdrawals, and keeps the name of one with them', () => {
+    const s = { ...S, partners: [...S.partners, { ...by('Kabir Kapoor'), id: 'x', name: 'Neha', email: 'neha@x.in' }] };
+    const after = dropPartners(s, (p) => p.name === 'Neha' || p.name === 'Kabir Kapoor');
+    expect(names(after.partners)).toEqual(['Arjun Mehta', 'Priya Nair', 'Kabir Kapoor']);
+    expect(names(activePartners(after))).toEqual(['Arjun Mehta']);
+    expect(after.withdrawals).toBe(s.withdrawals);
   });
   it('uses the chosen role for a partner without a login', () => {
     const neha = { name: 'Neha', email: '', roleTitle: 'Accountant' };

@@ -7,7 +7,7 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
-import { barredRole, drawRefusal, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
+import { barredRole, drawRefusal, dropPartners, hasWaiting, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
@@ -1483,12 +1483,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return audit(next, 'Withdrawals', editing ? 'Partner updated' : 'Partner added', `${name} as ${p.roleTitle}, limit ${formatINR(p.monthlyLimit)} a month${invited ? `, signs in with ${email}` : ''}.`);
     }, () => (invited ? `Partner saved. ${name} can sign in here with ${email}` : 'Partner saved'));
   };
+  /** Only for a partner who has no login. Anyone else goes with their access, in removeUser. */
   const deletePartner = (id: string) =>
     change('settings', (s) => {
-      if (s.withdrawals.some((w) => w.partnerId === id && w.status === 'Pending Approval')) return 'Approve or reject their waiting withdrawal first';
-      // Old withdrawals moved real money, so they stay and keep the name.
-      const used = s.withdrawals.some((w) => w.partnerId === id);
-      return audit({ ...s, partners: used ? s.partners.map((p) => (p.id === id ? { ...p, removed: true } : p)) : s.partners.filter((p) => p.id !== id) }, 'Withdrawals', 'Partner removed', s.partners.find((p) => p.id === id)?.name || '');
+      const p = s.partners.find((x) => x.id === id);
+      if (!p) return s;
+      if (member(s, p)) return 'Remove their access in Settings, Users & Access';
+      const gone = (x: PartnerProfile) => x.id === id;
+      if (hasWaiting(s, gone)) return 'Approve or reject their waiting withdrawal first';
+      return audit(dropPartners(s, gone), 'Withdrawals', 'Partner removed', p.name);
     }, 'Partner removed', 'info');
 
   /* ---------- Folders & tags ---------- */
@@ -1605,7 +1608,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('settings', (s) => {
       if (id === s.currentUser.id) return 'You can not remove yourself';
       if (lastAdmin(s, id)) return 'At least one person must keep settings access';
-      return audit({ ...s, users: s.users.filter((u) => u.id !== id) }, 'Settings', 'Person removed', s.users.find((u) => u.id === id)?.name || '');
+      const gone = (p: PartnerProfile) => member(s, p)?.id === id;
+      if (hasWaiting(s, gone)) return 'Approve or reject their waiting withdrawal first';
+      return audit({ ...dropPartners(s, gone), users: s.users.filter((u) => u.id !== id) }, 'Settings', 'Person removed', s.users.find((u) => u.id === id)?.name || '');
     }, 'Person removed', 'info');
   const toggleRolePermission = (roleId: string, key: PermissionKey) =>
     change('settings', (s) => {
