@@ -1467,8 +1467,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let invited = false;
     return change('settings', (s) => {
       if (!name) return 'Enter the partner name';
-      if (email && !/^\S+@\S+\.\S+$/.test(email)) return 'Enter a valid email';
-      const twin = s.partners.find((x) => x.id !== id && ((email && same(x.email, email)) || (!id && same(x.name, name) && (!email || !x.email))));
+      if (!/^\S+@\S+\.\S+$/.test(email)) return 'Enter a valid email';
+      const twin = s.partners.find((x) => x.id !== id && (same(x.email, email) || (!id && same(x.name, name) && !x.email)));
       if (twin && !barredRole(s, twin)) return `${twin.name} is already a partner`;
       const known = member(s, p);
       if (known && known.role !== p.roleTitle) return `${known.name} is in the team as ${known.role}. Change the role in Settings, Users & Access`;

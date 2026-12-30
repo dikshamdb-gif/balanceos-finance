@@ -36,8 +36,8 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
         <Field label="Partner name">
           <input required disabled={Boolean(known)} value={f.name} onChange={(e) => set({ name: e.target.value })} />
         </Field>
-        <Field label="Email (optional)">
-          <input type="email" disabled={Boolean(known)} value={f.email} onChange={(e) => set({ email: e.target.value })} />
+        <Field label="Email">
+          <input type="email" required disabled={Boolean(known)} value={f.email} onChange={(e) => set({ email: e.target.value })} />
         </Field>
         <Field label="Role">
           <select required disabled={Boolean(known)} value={f.role} onChange={(e) => set({ role: e.target.value })}>
@@ -50,7 +50,7 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
           <input type="number" min="1" required value={f.limit} onChange={(e) => set({ limit: e.target.value })} />
         </Field>
       </div>
-      <p className="text-[12px] text-[#475569]">{known ? 'Name and role are changed in Settings, Users & Access.' : 'With an email, they can sign in and record their own withdrawals.'}</p>
+      <p className="text-[12px] text-[#475569]">{known ? 'Name and role are changed in Settings, Users & Access.' : 'They are added to Users & Access too, and sign in with this email to record their own withdrawals.'}</p>
       {partner && !state.withdrawals.some((w) => w.partnerId === partner.id) && (
         <button type="button" onClick={() => deletePartner(partner.id) && onDone()} className="text-[13px] font-medium text-[#dc2626] hover:underline">
           Remove this partner
@@ -163,12 +163,12 @@ export const WithdrawalsPage: React.FC = () => {
     const role = barredRole(state, open.p);
     return (
       <div className="space-y-5">
-        <PageHead title={open.p.name} sub={[open.p.email, roleOf(state, open.p)].filter(Boolean).join(' • ')} onBack={goBack} chips={role ? <Badge label={`${role}, not a partner`} tone="slate" /> : tag(open.pct)}>
+        <PageHead title={open.p.name} sub={[open.p.email, roleOf(state, open.p)].filter(Boolean).join(' • ')} onBack={goBack} chips={role ? <Badge label={`${role}, not a partner`} tone="slate" /> : !member(state, open.p) ? <Badge label={open.p.email ? 'Access removed' : 'Email needed'} tone="amber" /> : tag(open.pct)}>
           <SearchBox label="Search withdrawals" value={search} onChange={setSearch} />
           <MonthPager value={period} onChange={setPeriod} />
           {isAdmin && !role && (
             <button type="button" onClick={() => setEditing(open.p)} className={plainBtn}>
-              Edit Limit
+              {member(state, open.p) ? 'Edit Limit' : open.p.email ? 'Give Access' : 'Add Email'}
             </button>
           )}
           {!drawRefusal(state, open.p) && (
@@ -223,7 +223,7 @@ export const WithdrawalsPage: React.FC = () => {
                   <span className="block truncate text-[15px] font-semibold">{p.name}</span>
                   <span className="mt-0.5 block truncate text-[12px] text-[#475569]">{[p.email, roleOf(state, p)].filter(Boolean).join(' • ')}</span>
                 </span>
-                {tag(pct)}
+                {member(state, p) ? tag(pct) : <Badge label={p.email ? 'Access removed' : 'Email needed'} tone="amber" />}
               </span>
               <span className="mt-4 grid grid-cols-2 gap-3 text-[12px]">
                 <span>

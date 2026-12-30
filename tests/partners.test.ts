@@ -21,9 +21,14 @@ describe('who may withdraw', () => {
     const s = { ...S, users: S.users.map((u) => (u.name === 'Priya Nair' ? { ...u, role: 'Partner' } : u)) };
     expect(names(activePartners(s))).toContain('Priya Nair');
   });
-  it('accepts a partner without a login', () => {
-    const s = { ...S, partners: [...S.partners, { ...by('Kabir Kapoor'), id: 'x', name: 'Neha', email: '' }] };
-    expect(names(drawable(s))).toEqual(['Arjun Mehta', 'Kabir Kapoor', 'Neha']);
+  it('records nothing for a partner who is not in the team', () => {
+    const neha = { ...by('Kabir Kapoor'), id: 'x', name: 'Neha', email: '' };
+    const s = { ...S, partners: [...S.partners, neha] };
+    expect(names(activePartners(s))).toContain('Neha');
+    expect(names(drawable(s))).toEqual(['Arjun Mehta', 'Kabir Kapoor']);
+    expect(drawRefusal(s, neha)).toContain('not in Users');
+    const fixed = withLogin(s, { ...neha, email: 'neha@x.in', roleTitle: 'Partner' });
+    expect(drawRefusal(fixed, { ...neha, email: 'neha@x.in' })).toBeUndefined();
   });
   it('uses the chosen role for a partner without a login', () => {
     const neha = { name: 'Neha', email: '', roleTitle: 'Accountant' };

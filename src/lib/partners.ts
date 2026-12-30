@@ -1,6 +1,7 @@
 /**
  * Who may take money out. A partner with an email is also in the team, whichever screen they were added on, so they
- * can sign in and withdraw for themselves. One without an email is only a record.
+ * can sign in and withdraw for themselves. One who is not in the team (saved before emails were required, or whose
+ * access was removed) stays listed, but no withdrawal can be recorded for them.
  * A team member goes by their team role, anyone else by the role chosen for them. The role needs the Withdrawals
  * permission, which Settings shows in both Withdrawal Policy and Role Permissions.
  */
@@ -28,12 +29,13 @@ export const activePartners = (s: People) => s.partners.filter((p) => !barredRol
 export function drawRefusal(s: People, p: PartnerProfile): string | undefined {
   const role = barredRole(s, p);
   if (role) return `${p.name} is ${role}, a role that can not withdraw`;
+  if (!member(s, p)) return `${p.name} is not in Users & Access. Open the partner in Withdrawals and add their email first`;
   if (!allows(s, s.currentUser.role, 'settings') && member(s, p)?.email.toLowerCase() !== s.currentUser.email.toLowerCase()) return 'You can record only your own withdrawal';
   return undefined;
 }
 export const drawable = (s: People) => s.partners.filter((p) => !drawRefusal(s, p));
 
-/** Puts a partner who has an email in the team as well. */
+/** Puts a partner in the team as well. */
 export function withLogin(s: AppState, p: Who): AppState {
   const email = clean(p.email);
   if (!email || s.users.some((u) => clean(u.email) === email)) return s;
