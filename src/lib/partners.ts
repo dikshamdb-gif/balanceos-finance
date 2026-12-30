@@ -1,9 +1,11 @@
 /**
- * Who may take money out. The partner list and the team are kept apart, because a partner need not have a login.
+ * Who may take money out. A partner with an email is also in the team, whichever screen they were added on, so they
+ * can sign in and withdraw for themselves. One without an email is only a record.
  * A team member goes by their team role, anyone else by the role chosen for them. The role needs the Withdrawals
  * permission, which Settings shows in both Withdrawal Policy and Role Permissions.
  */
 import type { AppState, PartnerProfile, RolePermissionMatrix } from '../types/finance';
+import { uid } from '../utils/format';
 
 type Who = Pick<PartnerProfile, 'name' | 'email' | 'roleTitle'>;
 type People = Pick<AppState, 'partners' | 'users' | 'roles' | 'currentUser'>;
@@ -30,3 +32,23 @@ export function drawRefusal(s: People, p: PartnerProfile): string | undefined {
   return undefined;
 }
 export const drawable = (s: People) => s.partners.filter((p) => !drawRefusal(s, p));
+
+/** Puts a partner who has an email in the team as well. */
+export function withLogin(s: AppState, p: Who): AppState {
+  const email = clean(p.email);
+  if (!email || s.users.some((u) => clean(u.email) === email)) return s;
+  return { ...s, users: [...s.users, { id: uid('usr'), name: p.name.trim(), email, phone: '', role: p.roleTitle, companyScope: 'all', status: 'Invited', twoFactorEnabled: false, seq: Date.now() }] };
+}
+/** Makes a team member whose role can withdraw a partner as well. A Founder / Admin is made one only by hand. */
+export function withPartner(s: AppState, email: string): AppState {
+  const u = s.users.find((x) => clean(x.email) === clean(email));
+  if (!u || !allows(s, u.role, 'withdrawals')) return s;
+  const p = s.partners.find((x) => member(s, x)?.id === u.id);
+  if (p) return clean(p.email) ? s : { ...s, partners: s.partners.map((x) => (x.id === p.id ? { ...x, email: u.email, roleTitle: u.role } : x)) };
+  if (allows(s, u.role, 'settings')) return s;
+  const limit = s.withdrawalPolicy.globalMonthlyLimit;
+  return { ...s, partners: [...s.partners, { id: uid('part'), name: u.name, email: u.email, roleTitle: u.role, monthlyLimit: limit, annualLimit: limit * 12, seq: Date.now() }] };
+}
+/** The same for everyone whose role was allowed to withdraw just now. */
+export const withRolePartners = (was: AppState, next: AppState) =>
+  next.users.filter((u) => allows(next, u.role, 'withdrawals') && !allows(was, u.role, 'withdrawals')).reduce((s, u) => withPartner(s, u.email), next);

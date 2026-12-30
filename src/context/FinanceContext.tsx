@@ -7,7 +7,7 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
-import { barredRole, drawRefusal, roleOf } from '../lib/partners';
+import { barredRole, drawRefusal, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
@@ -851,6 +851,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ...s,
           currentUser: { ...s.currentUser, email },
           users: s.users.map((u) => (u.id === s.currentUser.id ? { ...u, ...patch, email } : u)),
+          partners: s.partners.map((p) => (same(p.email, s.currentUser.email) ? { ...p, email } : p)),
         },
         'Profile',
         'Profile updated',
@@ -1460,17 +1461,26 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, approve ? 'Approved and paid' : 'Request rejected', approve ? 'success' : 'info');
   };
 
-  const savePartner: FinanceContextValue['savePartner'] = (p, id) =>
-    change('settings', (s) => {
-      if (!p.name.trim()) return 'Enter the partner name';
+  const savePartner: FinanceContextValue['savePartner'] = (p, id) => {
+    const name = p.name.trim();
+    const email = p.email.trim().toLowerCase();
+    let invited = false;
+    return change('settings', (s) => {
+      if (!name) return 'Enter the partner name';
+      if (email && !/^\S+@\S+\.\S+$/.test(email)) return 'Enter a valid email';
+      const twin = s.partners.find((x) => x.id !== id && ((email && same(x.email, email)) || (!id && same(x.name, name) && (!email || !x.email))));
+      if (twin && !barredRole(s, twin)) return `${twin.name} is already a partner`;
+      const known = member(s, p);
+      if (known && known.role !== p.roleTitle) return `${known.name} is in the team as ${known.role}. Change the role in Settings, Users & Access`;
       const role = barredRole(s, p);
       if (role) return `${role} can not withdraw. Allow the role in Settings, Withdrawal Policy`;
-      const twin = !id && s.partners.find((x) => (p.email.trim() ? same(x.email, p.email.trim()) : same(x.name, p.name.trim())));
-      if (twin) return `${twin.name} is already a partner`;
       if (!(p.monthlyLimit >= 0)) return 'Enter a valid limit';
-      const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name: p.name.trim() } : x)) : [...s.partners, { ...p, name: p.name.trim(), id: uid('part'), seq: seqNow() }];
-      return audit({ ...s, partners }, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${p.name.trim()}, limit ${formatINR(p.monthlyLimit)} a month.`);
-    }, 'Partner saved');
+      const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name, email } : x)) : [...s.partners, { ...p, name, email, id: uid('part'), seq: seqNow() }];
+      const next = withLogin({ ...s, partners }, { ...p, email });
+      invited = next.users !== s.users;
+      return audit(next, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${name} as ${p.roleTitle}, limit ${formatINR(p.monthlyLimit)} a month${invited ? `, signs in with ${email}` : ''}.`);
+    }, () => (invited ? `Partner saved. ${name} can sign in here with ${email}` : 'Partner saved'));
+  };
   const deletePartner = (id: string) =>
     change('settings', (s) => {
       if (s.withdrawals.some((w) => w.partnerId === id)) return 'This partner has withdrawals, so the record must stay';
@@ -1567,7 +1577,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const partners = s.partners.map((x) => (x.monthlyLimit === s.withdrawalPolicy.globalMonthlyLimit ? { ...x, monthlyLimit: p.globalMonthlyLimit, annualLimit: p.globalMonthlyLimit * 12 } : x));
       const roles = s.roles.map((r) => (r.id !== ADMIN_ROLE_ID && r.id in picks && picks[r.id] !== r.permissions.withdrawals ? { ...r, permissions: { ...r.permissions, withdrawals: picks[r.id] } } : r));
       const allowed = roles.filter((r) => r.permissions.withdrawals).map((r) => r.name).join(', ');
-      return audit({ ...s, withdrawalPolicy: p, partners, roles }, 'Settings', 'Withdrawal policy updated', `Standard limit ${formatINR(p.globalMonthlyLimit)} a month. Roles that can withdraw: ${allowed}.`);
+      return audit(withRolePartners(s, { ...s, withdrawalPolicy: p, partners, roles }), 'Settings', 'Withdrawal policy updated', `Standard limit ${formatINR(p.globalMonthlyLimit)} a month. Roles that can withdraw: ${allowed}.`);
     }, 'Withdrawal policy saved');
 
   const lastAdmin = (s: AppState, id: string) => {
@@ -1578,12 +1588,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('settings', (s) => {
       if (!u.name.trim() || !/^\S+@\S+\.\S+$/.test(u.email.trim())) return 'Enter a name and a valid email';
       if (s.users.some((x) => x.email.toLowerCase() === u.email.trim().toLowerCase())) return 'That email is already in the team';
-      return audit({ ...s, users: [...s.users, { ...u, name: u.name.trim(), email: u.email.trim().toLowerCase(), id: uid('usr'), status: 'Invited', twoFactorEnabled: false, seq: seqNow() }] }, 'Settings', 'Person added', `${u.name.trim()} as ${u.role}.`);
+      return audit(withPartner({ ...s, users: [...s.users, { ...u, name: u.name.trim(), email: u.email.trim().toLowerCase(), id: uid('usr'), status: 'Invited', twoFactorEnabled: false, seq: seqNow() }] }, u.email), 'Settings', 'Person added', `${u.name.trim()} as ${u.role}.`);
     }, 'Person added. They can sign in here with this email.');
   const updateUser: FinanceContextValue['updateUser'] = (id, patch) =>
     change('settings', (s) => {
       if (patch.role && lastAdmin(s, id) && !s.roles.find((r) => r.name === patch.role)?.permissions.settings) return 'At least one person must keep settings access';
-      return audit({ ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }, 'Settings', 'Person updated', s.users.find((u) => u.id === id)?.name || '');
+      const next = { ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) };
+      const was = s.users.find((u) => u.id === id);
+      return audit(was && patch.role && patch.role !== was.role ? withPartner(next, was.email) : next, 'Settings', 'Person updated', s.users.find((u) => u.id === id)?.name || '');
     }, 'Person saved');
   const removeUser = (id: string) =>
     change('settings', (s) => {
@@ -1594,7 +1606,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const toggleRolePermission = (roleId: string, key: PermissionKey) =>
     change('settings', (s) => {
       if (roleId === ADMIN_ROLE_ID) return 'Founder / Admin always has full access';
-      return audit({ ...s, roles: s.roles.map((r) => (r.id === roleId ? { ...r, permissions: { ...r.permissions, [key]: !r.permissions[key] } } : r)) }, 'Settings', 'Role changed', `${s.roles.find((r) => r.id === roleId)?.name}: ${AREA_LABEL[key]}.`);
+      return audit(withRolePartners(s, { ...s, roles: s.roles.map((r) => (r.id === roleId ? { ...r, permissions: { ...r.permissions, [key]: !r.permissions[key] } } : r)) }), 'Settings', 'Role changed', `${s.roles.find((r) => r.id === roleId)?.name}: ${AREA_LABEL[key]}.`);
     });
   const addRole: FinanceContextValue['addRole'] = (name, description, copyFrom) =>
     change('settings', (s) => {

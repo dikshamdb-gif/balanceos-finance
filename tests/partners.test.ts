@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE as S } from '../src/data/seedData';
 import { targetsFor } from '../src/lib/categorize';
-import { activePartners, barredRole, drawRefusal, drawable, drawingRoles } from '../src/lib/partners';
+import { activePartners, barredRole, drawRefusal, drawable, drawingRoles, withLogin, withPartner, withRolePartners } from '../src/lib/partners';
 
 const by = (n: string) => S.partners.find((p) => p.name === n)!;
 const as = (email: string) => {
@@ -39,5 +39,27 @@ describe('who may withdraw', () => {
   it('offers the same people in bank entries, plus the one already booked', () => {
     expect(names(targetsFor(S, 'withdraw', 'acc-hdfc'))).toEqual(['Arjun Mehta', 'Kabir Kapoor']);
     expect(names(targetsFor(S, 'withdraw', 'acc-hdfc', 'part-priya'))).toContain('Priya Nair');
+  });
+  it('gives a partner with an email a login, once', () => {
+    const p = { name: 'Diksha', email: 'Diksha@x.in', roleTitle: 'Partner' };
+    const s = withLogin(S, p);
+    expect(s.users.at(-1)).toMatchObject({ name: 'Diksha', email: 'diksha@x.in', role: 'Partner', status: 'Invited' });
+    expect(withLogin(s, p)).toBe(s);
+    expect(withLogin(S, { ...p, email: '' })).toBe(S);
+  });
+  it('makes an invited partner a partner, joining a record without an email', () => {
+    const user = { ...S.users[2], id: 'u9', name: 'Diksha', email: 'diksha@x.in' };
+    const s = { ...S, users: [...S.users, user] };
+    expect(names(withPartner(s, user.email).partners)).toContain('Diksha');
+    const old = { ...s, partners: [...S.partners, { ...S.partners[2], id: 'd', name: 'Diksha', email: '' }] };
+    const joined = withPartner(old, user.email).partners;
+    expect(joined).toHaveLength(4);
+    expect(joined[3]).toMatchObject({ id: 'd', email: 'diksha@x.in' });
+    expect(withPartner(S, 'priya@madbrains.in')).toBe(S);
+  });
+  it('adds the people of a role that is allowed later', () => {
+    const was = { ...S, partners: [] };
+    const roles = S.roles.map((r) => (r.name === 'Finance Manager' ? { ...r, permissions: { ...r.permissions, withdrawals: true } } : r));
+    expect(names(withRolePartners(was, { ...was, roles }).partners)).toEqual(['Priya Nair']);
   });
 });

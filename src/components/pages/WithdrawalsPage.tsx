@@ -8,81 +8,49 @@ import type { PartnerProfile } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR } from '../../utils/format';
 import { WithdrawForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
-import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, Segmented, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, usageTone, useConfirm, usePeriods } from '../ui/Kit';
+import { Bar, EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, SearchBox, Strip, Table, Toolbar, Two, card, plainBtn, primaryBtn, rowBtn, rowCls, usageTone, useConfirm, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = ({ partner, onDone }) => {
   const { state, savePartner, deletePartner } = useFinance();
-  const taken = activePartners(state);
-  const team = state.users.filter((u) => !taken.some((p) => member(state, p)?.id === u.id));
-  const canDraw = drawingRoles(state);
-  const free = team.filter((u) => canDraw.some((r) => r.name === u.role));
+  const roles = drawingRoles(state);
+  /** Set when the partner is in the team: their name, email and role are kept there. */
   const known = partner && member(state, partner);
-  const [from, setFrom] = useState(partner ? (known ? 'team' : 'new') : free.length ? 'team' : 'new');
-  const [person, setPerson] = useState(known?.id || '');
   const [f, setF] = useState({
-    name: partner?.name || '',
-    email: partner?.email || '',
-    role: (canDraw.find((r) => r.name === partner?.roleTitle) || canDraw.find((r) => r.id !== ADMIN_ROLE_ID) || canDraw[0])?.name || '',
+    name: known?.name || partner?.name || '',
+    email: known?.email || partner?.email || '',
+    role: known?.role || (roles.find((r) => r.name === partner?.roleTitle) || roles.find((r) => r.id !== ADMIN_ROLE_ID) || roles[0])?.name || '',
     limit: String(partner?.monthlyLimit ?? state.withdrawalPolicy.globalMonthlyLimit),
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
-  const chosen = from === 'team' ? state.users.find((u) => u.id === person) : undefined;
   return (
     <form
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
         const limit = Number(f.limit) || 0;
-        const who = chosen ? { name: chosen.name, email: chosen.email, roleTitle: chosen.role } : { name: f.name, email: f.email.trim().toLowerCase(), roleTitle: f.role };
-        if (savePartner({ ...who, monthlyLimit: limit, annualLimit: limit * 12 }, partner?.id)) onDone();
+        if (savePartner({ name: f.name, email: f.email, roleTitle: f.role, monthlyLimit: limit, annualLimit: limit * 12 }, partner?.id)) onDone();
       }}
     >
-      {!partner && <Segmented label="Who is the partner" value={from} onChange={setFrom} options={[{ id: 'team', label: 'From your team' }, { id: 'new', label: 'Someone without a login' }]} />}
       <div className="grid gap-4 sm:grid-cols-2">
-        {from === 'team' ? (
-          <>
-            {partner ? (
-              <Field label="Partner">
-                <input readOnly value={known?.name || partner.name} />
-              </Field>
-            ) : (
-              <Field label="Team member" hint={free.length ? undefined : 'No one else in the team has a role that can withdraw.'}>
-                <select required value={person} onChange={(e) => setPerson(e.target.value)}>
-                  <option value="">Select a person</option>
-                  {team.map((u) => (
-                    <option key={u.id} value={u.id} disabled={!free.includes(u)}>
-                      {free.includes(u) ? u.name : `${u.name} (${u.role}, can not withdraw)`}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            )}
-            <Field label="Role" hint="Comes from Settings, Users & Access.">
-              <input readOnly value={chosen?.role || ''} placeholder="Shown once you select a person" />
-            </Field>
-          </>
-        ) : (
-          <>
-            <Field label="Partner name">
-              <input required value={f.name} onChange={(e) => set({ name: e.target.value })} />
-            </Field>
-            <Field label="Role" hint="Settings, Withdrawal Policy decides which roles are here.">
-              <select required value={f.role} onChange={(e) => set({ role: e.target.value })}>
-                {canDraw.map((r) => (
-                  <option key={r.id}>{r.name}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Email (optional)">
-              <input type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} />
-            </Field>
-          </>
-        )}
+        <Field label="Partner name">
+          <input required disabled={Boolean(known)} value={f.name} onChange={(e) => set({ name: e.target.value })} />
+        </Field>
+        <Field label="Email (optional)">
+          <input type="email" disabled={Boolean(known)} value={f.email} onChange={(e) => set({ email: e.target.value })} />
+        </Field>
+        <Field label="Role">
+          <select required disabled={Boolean(known)} value={f.role} onChange={(e) => set({ role: e.target.value })}>
+            {roles.map((r) => (
+              <option key={r.id}>{r.name}</option>
+            ))}
+          </select>
+        </Field>
         <Field label="Monthly limit (₹)">
           <input type="number" min="1" required value={f.limit} onChange={(e) => set({ limit: e.target.value })} />
         </Field>
       </div>
+      <p className="text-[12px] text-[#475569]">{known ? 'Name and role are changed in Settings, Users & Access.' : 'With an email, they can sign in and record their own withdrawals.'}</p>
       {partner && !state.withdrawals.some((w) => w.partnerId === partner.id) && (
         <button type="button" onClick={() => deletePartner(partner.id) && onDone()} className="text-[13px] font-medium text-[#dc2626] hover:underline">
           Remove this partner

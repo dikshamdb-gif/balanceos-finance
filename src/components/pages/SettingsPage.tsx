@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { ADMIN_ROLE_ID, useFinance, type PermissionKey } from '../../context/FinanceContext';
-import { roleOf } from '../../lib/partners';
+import { drawingRoles, roleOf } from '../../lib/partners';
 import type { Company, RolePermissionMatrix, UserItem } from '../../types/finance';
 import { formatDateTime } from '../../utils/format';
 import { CompanyFields, checkCompany, emptyCompany, type CompanyDraft } from '../forms/CompanyFields';
@@ -93,6 +93,7 @@ const PersonForm: React.FC<{ user?: UserItem; onDone: () => void }> = ({ user, o
           </select>
         </Field>
       </div>
+      {f.role !== user?.role && drawingRoles(state).some((r) => r.name === f.role && !r.permissions.settings) && <p className="text-[12px] text-[#475569]">This role can withdraw, so they are added in Withdrawals as a partner too.</p>}
       {!user && <p className="text-[12px] text-[#475569]">They sign in on this computer with this email and choose their own password the first time.</p>}
       <FormFoot onCancel={onDone} save={user ? 'Save' : 'Invite User'} />
     </form>
