@@ -564,8 +564,8 @@ export const TransactionsPage: React.FC = () => {
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
         <Tile label="Total Income" value={sum('Income')} color="text-[#15803d]" />
         <Tile label="Total Expense" value={sum('Expense')} color="text-[#b91c1c]" />
-        <Tile label="Total Borrow" value={sum('Borrow', (t) => t.facilityAction === 'create')} />
-        <Tile label="Total Lend" value={sum('Lend', (t) => t.facilityAction === 'create')} />
+        <Tile label="Total Borrow" value={sum('Borrow', (t) => t.facilityAction === 'create')} color="text-[#b91c1c]" />
+        <Tile label="Total Lend" value={sum('Lend', (t) => t.facilityAction === 'create')} color="text-[#15803d]" />
         <Tile label="Total Withdraw" value={sum('Partner Withdraw')} />
         <Tile label="Internal Transfers" value={sum('Transfer')} />
       </div>

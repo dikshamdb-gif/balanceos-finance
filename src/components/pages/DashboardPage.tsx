@@ -306,14 +306,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
     );
 
   const net = kpis.netGstPayable;
-  const figures: Array<[string, number, PageId]> = [
-    ['Total Expense', kpis.totalExpense, 'transactions'],
-    ['Total Income', kpis.totalIncome, 'transactions'],
+  /** Red is spent or owed, green is earned or to come back. */
+  const figures: Array<[string, number, PageId, string?]> = [
+    ['Total Expense', kpis.totalExpense, 'transactions', 'text-[#b91c1c]'],
+    ['Total Income', kpis.totalIncome, 'transactions', 'text-[#15803d]'],
     ['Total Withdraw', kpis.totalWithdraw, 'withdrawals'],
     ['Total Employee Loan', kpis.empLoanOutstanding, 'employee-loans'],
     ['Bank & Cash Balance', kpis.bankCashBalance, 'banking'],
-    ['Total Borrow', kpis.totalBorrow, 'borrow-lend'],
-    ['Total Lend', kpis.totalLend, 'borrow-lend'],
+    ['Total Borrow', kpis.totalBorrow, 'borrow-lend', 'text-[#b91c1c]'],
+    ['Total Lend', kpis.totalLend, 'borrow-lend', 'text-[#15803d]'],
     [net < 0 ? 'Total GST Credit' : 'Total GST Payable', Math.abs(net), 'taxes'],
     ['Total TDS', kpis.tdsPayable, 'taxes'],
     ['Company-Interchange', kpis.interCompany, 'borrow-lend'],
@@ -380,10 +381,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
 
       {show('Key Figures') && (
         <section aria-label="Key figures" className="grid grid-cols-2 gap-px border border-[#e2e8f0] bg-[#e2e8f0] md:grid-cols-5">
-          {figures.map(([l, v, page]) => (
+          {figures.map(([l, v, page, color = '']) => (
             <button key={l} type="button" onClick={go(page)} className="h-[72px] min-w-0 bg-white px-4 text-left hover:bg-[#f8fafc]">
               <span className="block truncate text-[11px] font-medium leading-[16px] text-[#475569]">{l}</span>
-              <span className="mt-0.5 block text-[18px] font-semibold leading-[26px] tabular-nums">{formatINR(v)}</span>
+              <span className={`mt-0.5 block text-[18px] font-semibold leading-[26px] tabular-nums ${color}`}>{formatINR(v)}</span>
             </button>
           ))}
         </section>
