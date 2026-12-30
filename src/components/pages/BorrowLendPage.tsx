@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Plus, Repeat } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import type { BorrowLendFacility, BorrowLendNature, StartAt } from '../../types/finance';
+import { useKept } from '../../context/trail';
+import type { BorrowLendFacility, BorrowLendNature } from '../../types/finance';
 import { loanInterest, loanLeft, loanPaid, loanTotal } from '../../lib/loanMath';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
 import { FacilityEventForm, FacilityForm } from '../forms/Forms';
@@ -22,16 +23,18 @@ const WORDS = {
   'Inter-Company': { info: 'Borrowing Information', party: 'Companies', amount: 'Amount Transferred', from: 'Paid From', given: 'Total Transferred', done: 'Returned / Settled', left: 'Net Inter-Entity Balance', record: 'Record Settlement', history: 'Transfer & Settlement History' },
 };
 
-export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
-  const { state, deleteFacility, setSelectedTxnId, setActivePage } = useFinance();
+export const BorrowLendPage: React.FC = () => {
+  const { state, deleteFacility, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
-  const [search, setSearch] = useState('');
-  const [nature, setNature] = useState('all');
-  const [status, setStatus] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(startId || null);
-  const [editing, setEditing] = useState(false);
-  useEffect(() => onStarted?.(), [onStarted]);
-  const [creating, setCreating] = useState<BorrowLendNature | null>(null);
+  const [search, setSearch] = useKept('borrow-lend.search', '');
+  const [nature, setNature] = useKept('borrow-lend.nature', 'all');
+  const [status, setStatus] = useKept('borrow-lend.status', 'all');
+  const openId = here.view && here.view.kind !== 'new' ? here.view.id : null;
+  const setOpenId = (id: string) => goTo('borrow-lend', { kind: 'open', id });
+  const editing = here.view?.kind === 'edit';
+  const edit = (id: string) => goTo('borrow-lend', { kind: 'edit', id });
+  const creating = here.view?.kind === 'new' ? (here.view.id as BorrowLendNature) : null;
+  const setCreating = (id: BorrowLendNature) => goTo('borrow-lend', { kind: 'new', id });
   const [paying, setPaying] = useState<BorrowLendFacility | null>(null);
 
   const co = state.selectedCompanyId;
@@ -40,10 +43,10 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const rows = mine.filter((f) => (nature === 'all' || f.nature === nature) && (status === 'all' || f.status === status) && (!q || `${f.code} ${f.partyName} ${f.purpose}`.toLowerCase().includes(q)));
   const sum = (n: BorrowLendNature) => formatINR(mine.filter((f) => f.nature === n).reduce((s, f) => s + loanLeft(f), 0));
   const f = state.facilities.find((x) => x.id === openId);
-  useCompanySwitch(f && [f.companyId, f.toCompanyId], () => (setOpenId(null), setEditing(false)));
+  useCompanySwitch(f && [f.companyId, f.toCompanyId], showList);
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
   const remove = async (x: BorrowLendFacility) => {
-    if (await confirm({ title: `Delete ${x.code}?`, text: `This also deletes its ${x.events.length} entries and puts the account balances back. It can not be undone.`, confirmLabel: 'Delete', danger: true })) if (deleteFacility(x.id)) setOpenId(null);
+    if (await confirm({ title: `Delete ${x.code}?`, text: `This also deletes its ${x.events.length} entries and puts the account balances back. It can not be undone.`, confirmLabel: 'Delete', danger: true })) if (deleteFacility(x.id) && f) goBack();
   };
   const modal = (
     <Modal open={paying !== null} onClose={() => setPaying(null)} title={paying ? WORDS[paying.nature].record : ''} subtitle={paying ? `${paying.code} • ${paying.partyName}` : undefined} maxWidthClass="max-w-[816px]">
@@ -54,17 +57,17 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   if (creating)
     return (
       <div className="space-y-6">
-        <PageHead title={NEW.find(([n]) => n === creating)![1]} onBack={() => setCreating(null)} />
+        <PageHead title={NEW.find(([n]) => n === creating)![1]} onBack={goBack} />
         <Segmented label="Nature" value={creating} onChange={(v) => setCreating(v as BorrowLendNature)} options={NEW.map(([id, , I]) => ({ id, label: id, icon: <I className="h-4 w-4" /> }))} />
-        <FacilityForm key={creating} nature={creating} onDone={() => setCreating(null)} onCancel={() => setCreating(null)} />
+        <FacilityForm key={creating} nature={creating} onDone={goBack} onCancel={goBack} />
       </div>
     );
 
   if (f && editing)
     return (
       <div className="space-y-6">
-        <PageHead title={`Edit ${f.code}`} sub={f.partyName} onBack={() => setEditing(false)} />
-        <FacilityForm nature={f.nature} facility={f} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />
+        <PageHead title={`Edit ${f.code}`} sub={f.partyName} onBack={goBack} />
+        <FacilityForm nature={f.nature} facility={f} onDone={goBack} onCancel={goBack} />
       </div>
     );
 
@@ -86,7 +89,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
       <div className="space-y-5">
         <PageHead
           title={f.partyName}
-          onBack={() => setOpenId(null)}
+          onBack={goBack}
           chips={
             <>
               <Badge label={f.nature} tone={TONE[f.nature]} />
@@ -94,7 +97,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
             </>
           }
         >
-          <button type="button" className={plainBtn} onClick={() => setEditing(true)}>
+          <button type="button" className={plainBtn} onClick={() => edit(f.id)}>
             <Icon name="edit" /> Edit
           </button>
           {f.status === 'Active' && (
@@ -149,8 +152,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
                 key={e.id}
                 className={rowCls}
                 onClick={() => {
-                  setSelectedTxnId(e.id);
-                  setActivePage('transactions');
+                  goTo('transactions', { kind: 'open', id: e.id });
                 }}
               >
                 <td className="whitespace-nowrap">
@@ -216,7 +218,7 @@ export const BorrowLendPage: React.FC<StartAt> = ({ startId, onStarted }) => {
                   Record
                 </button>
               )}
-              <RowMenu label={`Actions for ${x.code}`} items={[{ label: 'View Details', onClick: () => setOpenId(x.id) }, { label: 'Edit', onClick: () => (setOpenId(x.id), setEditing(true)) }, { label: 'Delete', danger: true, onClick: () => void remove(x) }]} />
+              <RowMenu label={`Actions for ${x.code}`} items={[{ label: 'View Details', onClick: () => setOpenId(x.id) }, { label: 'Edit', onClick: () => edit(x.id) }, { label: 'Delete', danger: true, onClick: () => void remove(x) }]} />
             </td>
           </tr>
         ))}

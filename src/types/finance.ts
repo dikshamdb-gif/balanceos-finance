@@ -411,8 +411,4 @@ export interface AppState {
 }
 
 /** Opens a page on one record, for links between screens. */
-export interface StartAt {
-  startId?: string | null;
-  onStarted?: () => void;
-}
 export type RecordPage = 'invoices' | 'borrow-lend' | 'employee-loans' | 'withdrawals' | 'folders';

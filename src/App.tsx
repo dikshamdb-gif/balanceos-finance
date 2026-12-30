@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React from 'react';
 import { AuthAndOnboarding } from './components/auth/AuthAndOnboarding';
 import { PartyProvider } from './components/forms/PartyDialog';
 import { AppShell } from './components/layout/AppShell';
@@ -11,22 +11,14 @@ import { InvoicesPage } from './components/pages/InvoicesPage';
 import { ProfilePage } from './components/pages/ProfilePage';
 import { SettingsPage } from './components/pages/SettingsPage';
 import { TaxesPage } from './components/pages/TaxesPage';
-import { TransactionsPage, type EntryFormMode } from './components/pages/TransactionsPage';
+import { TransactionsPage } from './components/pages/TransactionsPage';
 import { WithdrawalsPage } from './components/pages/WithdrawalsPage';
 import { ConfirmProvider, EmptyState, Toasts, plainBtn, primaryBtn } from './components/ui/Kit';
-import type { RecordPage } from './types/finance';
 import { FinanceProvider, PAGE_PERMISSION, useFinance } from './context/FinanceContext';
 
 const Router: React.FC = () => {
-  const { state, phase, slowConnect, useThisDeviceOnly: keepLocal, setAuthScreen, activePage, setActivePage, can } = useFinance();
-  const [entryMode, setEntryMode] = useState<EntryFormMode | null>(null);
-  const [newInvoice, setNewInvoice] = useState(false);
-  const [invoiceId, setInvoiceId] = useState<string | null>(null);
-  const [link, setLink] = useState<{ page: RecordPage; id: string } | null>(null);
-  const clearLink = useCallback(() => setLink(null), []);
-  const clearEntry = useCallback(() => setEntryMode(null), []);
-  const clearNewInvoice = useCallback(() => setNewInvoice(false), []);
-  const clearInvoiceId = useCallback(() => setInvoiceId(null), []);
+  const { state, phase, slowConnect, useThisDeviceOnly: keepLocal, setAuthScreen, here, goTo, can } = useFinance();
+  const activePage = here.page;
 
   if (state.authScreen !== 'app') return <AuthAndOnboarding />;
   if (phase !== 'ready')
@@ -54,24 +46,9 @@ const Router: React.FC = () => {
       </main>
     );
 
-  const openInvoice = (id: string) => {
-    setInvoiceId(id);
-    setActivePage('invoices');
-  };
-  const openRecord = (page: RecordPage, id: string) => {
-    if (page === 'invoices') return openInvoice(id);
-    setLink({ page, id });
-    setActivePage(page);
-  };
-  const start = (page: RecordPage) => ({ startId: link?.page === page ? link.id : null, onStarted: clearLink });
   const quickCreate = (kind: string) => {
-    if (kind === 'invoice') {
-      setNewInvoice(true);
-      setActivePage('invoices');
-      return;
-    }
-    setEntryMode((kind === 'borrow-lend' ? 'borrow' : kind) as EntryFormMode);
-    setActivePage('transactions');
+    if (kind === 'invoice') goTo('invoices', { kind: 'new', id: 'invoice' });
+    else goTo('transactions', { kind: 'new', id: kind === 'borrow-lend' ? 'borrow' : kind });
   };
   const permission = PAGE_PERMISSION[activePage];
 
@@ -84,14 +61,14 @@ const Router: React.FC = () => {
       ) : (
         <>
           {activePage === 'dashboard' && <DashboardPage onQuickCreate={quickCreate} />}
-          {activePage === 'transactions' && <TransactionsPage externalFormMode={entryMode} onClearExternalFormMode={clearEntry} onOpenRecord={openRecord} />}
-          {activePage === 'invoices' && <InvoicesPage openCreateExternal={newInvoice} onClearCreateExternal={clearNewInvoice} openId={invoiceId} onClearOpenId={clearInvoiceId} />}
-          {activePage === 'borrow-lend' && <BorrowLendPage {...start('borrow-lend')} />}
+          {activePage === 'transactions' && <TransactionsPage />}
+          {activePage === 'invoices' && <InvoicesPage />}
+          {activePage === 'borrow-lend' && <BorrowLendPage />}
           {activePage === 'banking' && <BankingPage />}
-          {activePage === 'folders' && <FoldersPage {...start('folders')} />}
-          {activePage === 'employee-loans' && <EmployeeLoansPage {...start('employee-loans')} />}
-          {activePage === 'withdrawals' && <WithdrawalsPage {...start('withdrawals')} />}
-          {activePage === 'taxes' && <TaxesPage onOpenInvoice={openInvoice} />}
+          {activePage === 'folders' && <FoldersPage />}
+          {activePage === 'employee-loans' && <EmployeeLoansPage />}
+          {activePage === 'withdrawals' && <WithdrawalsPage />}
+          {activePage === 'taxes' && <TaxesPage />}
           {activePage === 'settings' && <SettingsPage />}
           {activePage === 'profile' && <ProfilePage key={state.currentUser.id} />}
         </>

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Landmark, Menu, Receipt, Users, X } from 'lucide-react';
+import { forgetFilters, type View } from '../../context/trail';
 import { loanLeft } from '../../lib/loanMath';
 import { isOffered } from '../../lib/features';
 import { PAGE_PERMISSION, invoiceDue, useFinance } from '../../context/FinanceContext';
@@ -54,11 +55,12 @@ export const Avatar: React.FC<{ name: string; size?: number }> = ({ name, size =
 );
 
 export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) => {
-  const { state, activePage, setActivePage, setSelectedCompanyId, setSelectedTxnId, notifications, can, sync, storageBlocked, markNotificationRead, markAllNotificationsRead } = useFinance();
+  const { state, here, goTo, setSelectedCompanyId, notifications, can, sync, storageBlocked, markNotificationRead, markAllNotificationsRead } = useFinance();
   const [drawer, setDrawer] = useState(false);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<'search' | 'bell' | 'plus' | null>(null);
 
+  const activePage = here.page;
   const unread = notifications.filter((n) => !n.read).length;
   const month = currentMonthISO();
   const allowed = (page: PageId) => can(PAGE_PERMISSION[page]);
@@ -106,11 +108,10 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
 
   /** Clicking the open page's own menu item brings back its list. */
   const [visit, setVisit] = useState(0);
-  const go = (page: PageId) => {
+  const go = (page: PageId, view?: View) => {
+    forgetFilters(page);
     if (page === activePage) setVisit((v) => v + 1);
-    window.scrollTo(0, 0);
-    setSelectedTxnId(null);
-    setActivePage(page);
+    goTo(page, view);
     setDrawer(false);
     setOpen(null);
   };
@@ -230,8 +231,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children, onQuickCreate }) =
                       key={i}
                       type="button"
                       onClick={() => {
-                        go(r.page);
-                        if (r.txnId) setSelectedTxnId(r.txnId);
+                        go(r.page, r.txnId ? { kind: 'open', id: r.txnId } : null);
                         setQuery('');
                       }}
                       className="flex w-full items-center justify-between gap-3 rounded-[6px] px-3 py-2 text-left hover:bg-[#f1f5f9]"

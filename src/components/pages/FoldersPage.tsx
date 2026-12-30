@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Tags } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { cashLegs, inPeriod } from '../../lib/ledger';
-import type { FolderItem, StartAt, TagItem, Transaction } from '../../types/finance';
+import type { FolderItem, TagItem, Transaction } from '../../types/finance';
 import { formatDisplayDate, formatINR } from '../../utils/format';
 import { FolderForm } from '../forms/PartyDialog';
 import { Badge, TAG_TONE } from '../ui/Badge';
@@ -101,16 +102,16 @@ const TagManager: React.FC<{ onEdit: (t: TagItem | 'new') => void }> = ({ onEdit
 
 const isIn = (t: Transaction) => cashLegs(t)[0]?.direction === 'in';
 
-export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
-  const { state, deleteFolder, setSelectedTxnId, setActivePage } = useFinance();
+export const FoldersPage: React.FC = () => {
+  const { state, deleteFolder, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useKept('folders.search', '');
   const periods = usePeriods();
-  const [find, setFind] = useState('');
-  const [period, setPeriod] = useState('all');
+  const [find, setFind] = useKept('folders.find', '');
+  const [period, setPeriod] = useKept('folders.period', 'all');
   const [tagForm, setTagForm] = useState<TagItem | 'new' | null>(null);
-  const [openId, setOpenId] = useState<string | null>(startId || null);
-  useEffect(() => onStarted?.(), [onStarted]);
+  const openId = here.view && here.view.kind !== 'new' ? here.view.id : null;
+  const setOpenId = (id: string) => goTo('folders', { kind: 'open', id });
   const [form, setForm] = useState<FolderItem | 'new' | null>(null);
   const [tagsOpen, setTagsOpen] = useState(false);
 
@@ -131,10 +132,10 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   const rows = mine.filter(({ folder: f }) => !q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q));
   const paged = usePaged(rows, 10, `${q}|${state.selectedCompanyId}`);
   const open = stats.find((x) => x.folder.id === openId);
-  useCompanySwitch(open && [open.folder.companyId], () => setOpenId(null));
+  useCompanySwitch(open && [open.folder.companyId], showList);
 
   const remove = async (x: (typeof stats)[number]) => {
-    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: x.txns.length ? `Its ${x.txns.length} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id)) setOpenId(null);
+    if (await confirm({ title: `Delete "${x.folder.name}"?`, text: x.txns.length ? `Its ${x.txns.length} entries stay in Transactions without a folder.` : 'It has no entries.', confirmLabel: 'Delete folder', danger: true })) if (deleteFolder(x.folder.id) && open) goBack();
   };
   const modals = (
     <>
@@ -158,7 +159,7 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
     const sum = (type: string) => formatINR(inMonth.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0));
     return (
       <div className="space-y-5">
-        <PageHead title={open.folder.name} sub={[state.companies.length > 1 && companyOf(open.folder.companyId), open.folder.description].filter(Boolean).join(' • ')} onBack={() => setOpenId(null)} chips={open.tag && <Badge label={open.tag.name} tone={TAG_TONE[open.tag.color]} />}>
+        <PageHead title={open.folder.name} sub={[state.companies.length > 1 && companyOf(open.folder.companyId), open.folder.description].filter(Boolean).join(' • ')} onBack={goBack} chips={open.tag && <Badge label={open.tag.name} tone={TAG_TONE[open.tag.color]} />}>
           <SearchBox label="Search this folder" value={find} onChange={setFind} />
           <MonthPager value={period} onChange={setPeriod} />
           <RowMenu
@@ -186,8 +187,7 @@ export const FoldersPage: React.FC<StartAt> = ({ startId, onStarted }) => {
             <tr
               key={t.id}
               onClick={() => {
-                setSelectedTxnId(t.id);
-                setActivePage('transactions');
+                goTo('transactions', { kind: 'open', id: t.id });
               }}
               className={rowCls}
             >

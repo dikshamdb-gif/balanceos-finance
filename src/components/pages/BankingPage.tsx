@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, Check, CreditCard, Landmark, Plus, Wallet } from 'lucide-react';
 import { CARDS_ON, isOffered } from '../../lib/features';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { IFSC_RE, cashLegs, effectOn, inPeriod } from '../../lib/ledger';
 import type { AccountType, BankAccount } from '../../types/finance';
 import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
@@ -198,16 +199,17 @@ const AccountForm: React.FC<{ account?: BankAccount; onDone: () => void }> = ({ 
 };
 
 export const BankingPage: React.FC = () => {
-  const { state, setSelectedCompanyId, updateBankAccount, deleteBankAccount, setSelectedTxnId, setActivePage } = useFinance();
+  const { state, setSelectedCompanyId, updateBankAccount, deleteBankAccount, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
-  const [search, setSearch] = useState('');
-  const [find, setFind] = useState('');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [period, setPeriod] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [form, setForm] = useState<'add' | 'edit' | null>(null);
+  const [search, setSearch] = useKept('banking.search', '');
+  const [find, setFind] = useKept('banking.find', '');
+  const [typeFilter, setTypeFilter] = useKept('banking.typeFilter', 'all');
+  const [period, setPeriod] = useKept('banking.period', 'all');
+  const openId = here.view && here.view.kind !== 'new' ? here.view.id : null;
+  const setOpenId = (id: string) => goTo('banking', { kind: 'open', id });
+  const form = here.view && here.view.kind !== 'open' ? here.view.kind : null;
   const [transfer, setTransfer] = useState<{ from?: string; to?: string; amount?: number } | null>(null);
 
   const accounts = useMemo(() => {
@@ -224,7 +226,7 @@ export const BankingPage: React.FC = () => {
   const count = (t: AccountType) => accounts.filter((a) => a.type === t).length;
 
   const acc = state.accounts.find((a) => a.id === openId);
-  useCompanySwitch(acc && [acc.companyId], () => setOpenId(null));
+  useCompanySwitch(acc && [acc.companyId], showList);
   const lines = useMemo(() => {
     if (!acc) return [];
     // Balance after each entry, oldest to newest, then shown newest first.
@@ -239,12 +241,12 @@ export const BankingPage: React.FC = () => {
   const isCard = acc?.type === 'Corporate Card';
   const pay = (a: BankAccount) => setTransfer(a.type === 'Corporate Card' ? { to: a.id, amount: a.balance || undefined } : { from: a.id });
   const remove = async (a: BankAccount) => {
-    if (await confirm({ title: `Delete ${a.displayName}?`, text: 'Only an account without entries can be deleted. This can not be undone.', confirmLabel: 'Delete account', danger: true })) if (deleteBankAccount(a.id)) setOpenId(null);
+    if (await confirm({ title: `Delete ${a.displayName}?`, text: 'Only an account without entries can be deleted. This can not be undone.', confirmLabel: 'Delete account', danger: true })) if (deleteBankAccount(a.id) && acc) goBack();
   };
   const used = (a: BankAccount) => state.transactions.some((t) => t.accountId === a.id || t.toAccountId === a.id);
   const more = (a: BankAccount) => [
     { label: 'View Ledger', onClick: () => setOpenId(a.id) },
-    { label: 'Edit', onClick: () => (setOpenId(a.id), setForm('edit')) },
+    { label: 'Edit', onClick: () => goTo('banking', { kind: 'edit', id: a.id }) },
     used(a) ? { label: a.archived ? 'Bring back' : 'Archive', onClick: () => updateBankAccount(a.id, { archived: !a.archived }) } : { label: 'Delete', danger: true, onClick: () => void remove(a) },
   ];
   const modal = (
@@ -255,7 +257,7 @@ export const BankingPage: React.FC = () => {
   const about = (a: BankAccount) => (a.type === 'Bank' ? `•••• ${accountTail(a) || '—'} • IFSC ${a.ifsc || '—'}` : a.type === 'Cash' ? `Custodian: ${a.custodian || '—'}` : `${a.cardIssuer || 'Card'} •••• ${a.last4} • Limit ${formatINR(a.creditLimit || 0)}`);
   const companyOf = (a: BankAccount) => state.companies.find((c) => c.id === a.companyId)?.name || '—';
 
-  if (form) return <AccountForm account={form === 'edit' ? acc : undefined} onDone={() => setForm(null)} />;
+  if (form === 'new' || (form && acc)) return <AccountForm account={form === 'edit' ? acc : undefined} onDone={goBack} />;
   if (acc) {
     const q = find.trim().toLowerCase();
     const inMonth = lines.filter((l) => inPeriod(l.t.date, period, periods.start));
@@ -266,7 +268,7 @@ export const BankingPage: React.FC = () => {
       <div className="space-y-5">
         <PageHead
           title={acc.displayName}
-          onBack={() => setOpenId(null)}
+          onBack={goBack}
           sub={`${about(acc)} • ${companyOf(acc)}${acc.upiId ? ` • ${acc.upiId}` : ''}${acc.statementDueDay ? ` • Due ${acc.statementDueDay}` : ''}`}
           chips={
             <>
@@ -301,8 +303,7 @@ export const BankingPage: React.FC = () => {
               <tr
                 key={t.id}
                 onClick={() => {
-                  setSelectedTxnId(t.id);
-                  setActivePage('transactions');
+                  goTo('transactions', { kind: 'open', id: t.id });
                 }}
                 className={rowCls}
               >
@@ -333,7 +334,7 @@ export const BankingPage: React.FC = () => {
         <button type="button" onClick={() => setTransfer({})} className={plainBtn}>
           <ArrowLeftRight className="h-4 w-4" /> Transfer
         </button>
-        <button type="button" onClick={() => setForm('add')} className={primaryBtn}>
+        <button type="button" onClick={() => goTo('banking', { kind: 'new', id: 'account' })} className={primaryBtn}>
           <Plus className="h-4 w-4" /> Add New
         </button>
       </Toolbar>
@@ -347,7 +348,7 @@ export const BankingPage: React.FC = () => {
       <Table
         className={card}
         heads={['Account', 'Company', 'Type', 'Available Balance', 'Action>']}
-        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account or cash box with its opening balance." action={{ label: 'Add New', onClick: () => setForm('add') }} />)}
+        empty={!accounts.length && (state.accounts.length ? <EmptyState title="No account matches" text="Try another search or filter." /> : <EmptyState title="Add your first account" text="Enter a bank account or cash box with its opening balance." action={{ label: 'Add New', onClick: () => goTo('banking', { kind: 'new', id: 'account' }) }} />)}
       >
         {accounts.map((a) => (
           <tr key={a.id} onClick={() => setOpenId(a.id)} className={rowCls}>

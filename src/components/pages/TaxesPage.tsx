@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { inPeriod } from '../../lib/ledger';
 import { taxEntries, type TaxKind } from '../../lib/reports';
 import { formatDisplayDate, formatINR } from '../../utils/format';
@@ -10,13 +11,13 @@ import { EmptyState, FilterSelect, MonthPager, Pager, SearchBox, Strip, Table, T
 const TONE = { 'GST Output': 'blue', 'GST Input': 'green', 'TDS Receivable': 'slate', 'TDS Payable': 'amber' } as const;
 const NAME: Record<TaxKind, string> = { 'GST Output': 'GST Collected', 'GST Input': 'GST Paid', 'TDS Receivable': 'TDS by Client', 'TDS Payable': 'TDS Deducted' };
 
-export const TaxesPage: React.FC<{ onOpenInvoice: (id: string) => void }> = ({ onOpenInvoice }) => {
-  const { state, can, setSelectedTxnId, setActivePage } = useFinance();
+export const TaxesPage: React.FC = () => {
+  const { state, can, goTo } = useFinance();
   const exportCsv = useExport();
   const periods = usePeriods();
-  const [search, setSearch] = useState('');
-  const [kind, setKind] = useState('all');
-  const [period, setPeriod] = useState(`fy:${periods.thisFy}`);
+  const [search, setSearch] = useKept('taxes.search', '');
+  const [kind, setKind] = useKept('taxes.kind', 'all');
+  const [period, setPeriod] = useKept('taxes.period', `fy:${periods.thisFy}`);
 
   const inScope = useMemo(() => taxEntries(state, state.selectedCompanyId).filter((e) => inPeriod(e.date, period, periods.start)), [state, period, periods.start]);
   const q = search.trim().toLowerCase();
@@ -72,10 +73,9 @@ export const TaxesPage: React.FC<{ onOpenInvoice: (id: string) => void }> = ({ o
               className={rowCls}
               onClick={() => {
                 if (e.open.page === 'invoices') {
-                  if (can('invoices')) onOpenInvoice(e.open.id);
+                  if (can('invoices')) goTo('invoices', { kind: 'open', id: e.open.id });
                 } else if (can('transactions')) {
-                  setSelectedTxnId(e.open.id);
-                  setActivePage('transactions');
+                  goTo('transactions', { kind: 'open', id: e.open.id });
                 }
               }}
             >

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
+import { closeOnBack } from '../../context/trail';
 
 interface ModalProps {
   open: boolean;
@@ -71,6 +72,8 @@ export const Modal: React.FC<ModalProps> = ({
       dialog.removeEventListener('pointerup', handlePointerUp);
     };
   }, [onClose]);
+
+  useEffect(() => (open ? closeOnBack(onClose) : undefined), [open, onClose]);
 
   if (!open) return null;
 

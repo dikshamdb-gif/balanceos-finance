@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { Building2, Calendar, FileUp, Landmark, Receipt, SlidersHorizontal } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { inPeriod } from '../../lib/ledger';
 import { loanLeft } from '../../lib/loanMath';
 import { receivables as openInvoices, taxEntries } from '../../lib/reports';
@@ -38,13 +39,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
   const {
     state,
     setSelectedCompanyId,
-    setActivePage,
-    setSelectedTxnId,
+    goTo,
     can,
   } = useFinance();
 
   const periods = usePeriods();
-  const [dateFilter, setDateFilter] = useState<string>(`fy:${periods.thisFy}`);
+  const [dateFilter, setDateFilter] = useKept<string>('dashboard.dateFilter', `fy:${periods.thisFy}`);
   const [hidden, setHidden] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem(HIDDEN_KEY) || '[]') as string[];
@@ -259,7 +259,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
     });
   }, [state.partners, state.withdrawals, state.withdrawalPolicy.globalMonthlyLimit, activeMonthForCap]);
 
-  const go = (page: PageId) => () => setActivePage(page);
+  const go = (page: PageId) => () => goTo(page);
 
   if (state.accounts.length === 0 && state.transactions.length === 0)
     return (
@@ -680,8 +680,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                     key={t.id}
                     onClick={() => {
                       if (!can('transactions')) return;
-                      setActivePage('transactions');
-                      setSelectedTxnId(t.id);
+                      goTo('transactions', { kind: 'open', id: t.id });
                     }}
                     className="h-[37px] cursor-pointer border-t border-[#e2e8f0] hover:bg-[#f8fafc] [&>td]:pr-6"
                   >

@@ -60,7 +60,7 @@ const link = 'font-medium text-[#004cb6] hover:underline';
 const RULE = 'Minimum 8 characters with 1 number and 1 symbol.';
 
 export const AuthAndOnboarding: React.FC = () => {
-  const { state, setAuthScreen, signInUser, savePassword, createWorkspace, pushToast, setActivePage } = useFinance();
+  const { state, setAuthScreen, signInUser, savePassword, createWorkspace, pushToast, goTo } = useFinance();
   const confirm = useConfirm();
   const screen = state.authScreen;
   const [email, setEmail] = useState('');
@@ -227,7 +227,7 @@ export const AuthAndOnboarding: React.FC = () => {
     if (state.companies.length && !(await confirm({ title: 'Open the new workspace?', text: `It replaces ${state.organization.orgName || 'the current one'} and its ${state.transactions.length} transactions in this browser. This can not be undone.`, confirmLabel: 'Replace and Open', danger: true }))) return;
     if (!createWorkspace({ user: owner, orgName, company, financialYearCycle: fy.cycle, booksFrom: fy.from, numbering: fy.numbering })) return;
     if (owner.pass) await savePassword(owner.email, owner.pass);
-    setActivePage(page);
+    goTo(page);
   };
   const first = owner.name.split(' ')[0];
   const top = (

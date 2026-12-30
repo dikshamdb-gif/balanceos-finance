@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, Download, Plus, Printer, Settings, X } from 'lucide-react';
 import { invoiceDue, useFinance, type InvoiceDraft } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { invoiceHtml, printInvoice } from '../../lib/invoiceDoc';
 import { bankAfterTds, GSTIN_RE, gstSplit, inPeriod, round2 } from '../../lib/ledger';
 import { same } from '../../lib/parties';
@@ -506,31 +507,21 @@ const NumberingForm: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   );
 };
 
-type View = { kind: 'new' | 'settings' | 'pay' } | { kind: 'detail' | 'edit' | 'payOne'; id: string };
-
-export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreateExternal?: () => void; openId?: string | null; onClearOpenId?: () => void }> = ({ openCreateExternal, onClearCreateExternal, openId, onClearOpenId }) => {
-  const { state, deleteInvoice, addPaymentLink, removePaymentLink, setActivePage, setSelectedTxnId } = useFinance();
+export const InvoicesPage: React.FC = () => {
+  const { state, deleteInvoice, addPaymentLink, removePaymentLink, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('all');
-  const [period, setPeriod] = useState('all');
-  const [view, setView] = useState<View | null>(null);
+  const [search, setSearch] = useKept('invoices.search', '');
+  const [status, setStatus] = useKept('invoices.status', 'all');
+  const [period, setPeriod] = useKept('invoices.period', 'all');
+  const view = here.view;
+  const show = (id: string) => goTo('invoices', { kind: 'open', id });
+  const edit = (id: string) => goTo('invoices', { kind: 'edit', id });
+  /** The invoice being paid, or 'any' to choose one in the form. */
+  const [paying, setPaying] = useState<string | null>(null);
+  const [numbering, setNumbering] = useState(false);
   const [linking, setLinking] = useState(false);
-
-  useEffect(() => {
-    if (openCreateExternal) {
-      setView({ kind: 'new' });
-      onClearCreateExternal?.();
-    }
-  }, [openCreateExternal, onClearCreateExternal]);
-  useEffect(() => {
-    if (openId) {
-      setView({ kind: 'detail', id: openId });
-      onClearOpenId?.();
-    }
-  }, [openId, onClearOpenId]);
 
   const mine = useMemo(() => state.invoices.filter((i) => state.selectedCompanyId === 'all' || i.companyId === state.selectedCompanyId), [state.invoices, state.selectedCompanyId]);
   const inScope = mine.filter((i) => inPeriod(i.date, period, periods.start));
@@ -539,35 +530,34 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
   const inr = (i: Invoice, n: number) => (i.currency === 'USD' ? n * state.organization.usdInrRate : n);
   const sum = (fn: (i: Invoice) => number) => Math.round(inScope.reduce((n, i) => n + inr(i, fn(i)), 0));
 
-  const inv = view && 'id' in view ? state.invoices.find((i) => i.id === view.id) : undefined;
+  const inv = view ? state.invoices.find((i) => i.id === view.id) : undefined;
   const company = state.companies.find((c) => c.id === inv?.companyId);
   const payments = inv ? state.transactions.filter((t) => t.invoiceId === inv.id) : [];
   const tdsOf = (id: string) => state.transactions.reduce((n, t) => (t.invoiceId === id ? n + (t.tdsAmount || 0) : n), 0);
-  const close = () => setView(null);
-  useCompanySwitch(inv && [inv.companyId], close);
-  const back = () => setView(inv ? { kind: 'detail', id: inv.id } : null);
+  useCompanySwitch(inv && [inv.companyId], showList);
   const paged = usePaged(rows, 10, [search, status, period, state.selectedCompanyId].join('|'));
   const remove = async (i: Invoice) => {
-    if (await confirm({ title: `Delete ${i.invoiceNo}?`, text: 'This can not be undone.', confirmLabel: 'Delete invoice', danger: true })) if (deleteInvoice(i.id)) close();
+    if (await confirm({ title: `Delete ${i.invoiceNo}?`, text: 'This can not be undone.', confirmLabel: 'Delete invoice', danger: true })) if (deleteInvoice(i.id) && inv) goBack();
   };
   const file = (i: Invoice) => invoiceHtml(i, state.companies.find((c) => c.id === i.companyId));
+  const payee = state.invoices.find((i) => i.id === paying);
   const payModal = (
-    <Modal open={view?.kind === 'pay' || (view?.kind === 'payOne' && Boolean(inv))} onClose={close} title="Record Payment" subtitle={inv ? `${inv.invoiceNo} • ${inv.client}` : undefined} maxWidthClass="max-w-[448px]">
-      <PaymentForm key={inv?.id || 'any'} invoice={inv} onDone={close} />
+    <Modal open={paying === 'any' || Boolean(payee)} onClose={() => setPaying(null)} title="Record Payment" subtitle={payee ? `${payee.invoiceNo} • ${payee.client}` : undefined} maxWidthClass="max-w-[448px]">
+      <PaymentForm key={payee?.id || 'any'} invoice={payee} onDone={() => setPaying(null)} />
     </Modal>
   );
 
-  if (view?.kind === 'new' || (view?.kind === 'edit' && inv)) return <InvoiceForm key={inv?.id || 'new'} invoice={inv} onDone={back} />;
-  if (view?.kind === 'detail' && inv) {
+  if (view?.kind === 'new' || (view?.kind === 'edit' && inv)) return <InvoiceForm key={inv?.id || 'new'} invoice={inv} onDone={goBack} />;
+  if (view?.kind === 'open' && inv) {
     const m = (n: number) => formatMoney(n, inv.currency);
     const tax = gstSplit(inv.gstAmount, company?.gstin, inv.clientGstin);
     return (
       <div className="space-y-6">
-        <PageHead title={inv.invoiceNo} onBack={close} chips={<Badge label={inv.status} tone={toneForStatus(inv.status)} />}>
+        <PageHead title={inv.invoiceNo} onBack={goBack} chips={<Badge label={inv.status} tone={toneForStatus(inv.status)} />}>
           <button type="button" className={dangerBtn} onClick={() => void remove(inv)}>
             <Icon name="delete" /> Delete
           </button>
-          <button type="button" className={plainBtn} onClick={() => setView({ kind: 'edit', id: inv.id })}>
+          <button type="button" className={plainBtn} onClick={() => edit(inv.id)}>
             <Icon name="edit" /> Edit
           </button>
           <button type="button" className={plainBtn} onClick={() => void saveFile(`${inv.invoiceNo.replace(/[^\w-]+/g, '-')}.html`, file(inv))}>
@@ -577,7 +567,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
             <Printer className="h-4 w-4" /> Print / PDF
           </button>
           {inv.status !== 'Paid' && (
-            <button type="button" className={primaryBtn} onClick={() => setView({ kind: 'payOne', id: inv.id })}>
+            <button type="button" className={primaryBtn} onClick={() => setPaying(inv.id)}>
               Record Payment
             </button>
           )}
@@ -607,8 +597,7 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
                       key={t.id}
                       className={rowCls}
                       onClick={() => {
-                        setSelectedTxnId(t.id);
-                        setActivePage('transactions');
+                        goTo('transactions', { kind: 'open', id: t.id });
                       }}
                     >
                       <td className="whitespace-nowrap">{formatDisplayDate(t.date)}</td>
@@ -664,16 +653,16 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
       <Toolbar label="Search invoices" search={search} onSearch={setSearch}>
         <FilterSelect label="Status" value={status} onChange={setStatus} options={[['all', 'All Status'], ['Pending', 'Pending'], ['Partially Paid', 'Partially Paid'], ['Overdue', 'Overdue'], ['Paid', 'Paid']]} />
         <MonthPager value={period} onChange={setPeriod} />
-        <button type="button" aria-label="Invoice settings" title="Invoice settings" onClick={() => setView({ kind: 'settings' })} className={`${plainBtn} !px-2.5`}>
+        <button type="button" aria-label="Invoice settings" title="Invoice settings" onClick={() => setNumbering(true)} className={`${plainBtn} !px-2.5`}>
           <Settings className="h-4 w-4" />
         </button>
         <button type="button" aria-label="Export invoices" title="Export" className={`${plainBtn} !px-2.5`} onClick={() => exportCsv('invoices', ['Invoice', 'Invoice Date', 'Due Date', 'Client', 'Client GSTIN', 'Currency', 'Subtotal', 'GST', 'Total', 'Received', 'Due amount', 'Status'], rows.map((i) => [i.invoiceNo, i.date, i.dueDate, i.client, i.clientGstin || '', i.currency, i.subtotal, i.gstAmount, i.totalAmount, i.paidAmount, invoiceDue(i), i.status]))}>
           <Download className="h-4 w-4" />
         </button>
-        <button type="button" onClick={() => setView({ kind: 'pay' })} className={plainBtn}>
+        <button type="button" onClick={() => setPaying('any')} className={plainBtn}>
           Record Payment
         </button>
-        <button type="button" onClick={() => setView({ kind: 'new' })} className={primaryBtn}>
+        <button type="button" onClick={() => goTo('invoices', { kind: 'new', id: 'invoice' })} className={primaryBtn}>
           <Plus className="h-4 w-4" /> Create New
         </button>
       </Toolbar>
@@ -688,10 +677,10 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
       <div className={`${card} overflow-hidden`}>
         <Table
           heads={['Invoice No.', 'Client', 'Due Date', 'Status', 'Total / Due', 'Action>']}
-          empty={!rows.length && (mine.length ? <EmptyState title="No invoice matches" text="Try another month, search or status." /> : <EmptyState title="No invoices yet" text="Create one, then record each payment against it." action={{ label: 'Create New', onClick: () => setView({ kind: 'new' }) }} />)}
+          empty={!rows.length && (mine.length ? <EmptyState title="No invoice matches" text="Try another month, search or status." /> : <EmptyState title="No invoices yet" text="Create one, then record each payment against it." action={{ label: 'Create New', onClick: () => goTo('invoices', { kind: 'new', id: 'invoice' }) }} />)}
         >
           {paged.shown.map((i) => (
-            <tr key={i.id} onClick={() => setView({ kind: 'detail', id: i.id })} className={rowCls}>
+            <tr key={i.id} onClick={() => show(i.id)} className={rowCls}>
               <td className="whitespace-nowrap">
                 <Two a={i.invoiceNo} b={formatDisplayDate(i.date)} />
               </td>
@@ -707,15 +696,15 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
               </td>
               <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
                 {i.status !== 'Paid' && (
-                  <button type="button" onClick={() => setView({ kind: 'payOne', id: i.id })} className={`${rowBtn} mr-2`}>
+                  <button type="button" onClick={() => setPaying(i.id)} className={`${rowBtn} mr-2`}>
                     Record Payment
                   </button>
                 )}
                 <RowMenu
                   label={`Actions for ${i.invoiceNo}`}
                   items={[
-                    { label: 'View', onClick: () => setView({ kind: 'detail', id: i.id }) },
-                    { label: 'Edit', onClick: () => setView({ kind: 'edit', id: i.id }) },
+                    { label: 'View', onClick: () => show(i.id) },
+                    { label: 'Edit', onClick: () => edit(i.id) },
                     { label: 'Print / PDF', onClick: () => printInvoice(file(i)) },
                     { label: 'Delete', danger: true, onClick: () => void remove(i) },
                   ]}
@@ -727,8 +716,8 @@ export const InvoicesPage: React.FC<{ openCreateExternal?: boolean; onClearCreat
         <Pager p={paged} noun="invoices" />
       </div>
       {payModal}
-      <Modal open={view?.kind === 'settings'} onClose={close} title="Invoice Settings" maxWidthClass="max-w-[448px]">
-        <NumberingForm onDone={close} />
+      <Modal open={numbering} onClose={() => setNumbering(false)} title="Invoice Settings" maxWidthClass="max-w-[448px]">
+        <NumberingForm onDone={() => setNumbering(false)} />
       </Modal>
     </div>
   );

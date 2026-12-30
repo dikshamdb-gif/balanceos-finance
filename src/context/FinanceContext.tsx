@@ -4,6 +4,7 @@ import { editFacility, editLoan, movedEnd, openerOf, type FacilityPatch, type Lo
 import { DEFAULT_PREFS, DEFAULT_ROLES, INITIAL_STATE } from '../data/seedData';
 import { addMonths, derive, grossOf, gstInside, nextCode, round2, settledByTxn } from '../lib/ledger';
 import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
+import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
@@ -147,10 +148,10 @@ interface FinanceContextValue {
   isAdmin: boolean;
   notifications: NotificationItem[];
   lastSyncedAt: number;
-  activePage: PageId;
-  setActivePage: (page: PageId) => void;
-  selectedTxnId: string | null;
-  setSelectedTxnId: (id: string | null) => void;
+  here: Here;
+  goTo: (page: PageId, view?: View) => void;
+  goBack: () => void;
+  showList: () => void;
   toasts: ToastMessage[];
   pushToast: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
@@ -572,12 +573,11 @@ const localState = (): AppState => {
 export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setView] = useState<AppState>(localState);
   const ref = useRef(state);
+  const { here, goTo, goBack, showList, restart } = useTrail(state.selectedCompanyId);
   const [phase, setPhase] = useState<Phase>(isHosted() ? 'connecting' : 'ready');
   const [sync, setSync] = useState<Sync>(isHosted() ? 'saving' : 'local');
   const [slowConnect, setSlowConnect] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(() => Date.now());
-  const [activePage, setPage] = useState<PageId>('dashboard');
-  const [selectedTxnId, setSelectedTxnId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const cloud = useRef<CloudStore | null>(null);
   const localOnly = useRef(!isHosted());
@@ -742,16 +742,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   /* ---------- Workspace & sign-in ---------- */
-  const setActivePage = (page: PageId) => {
-    setPage(page);
-    window.scrollTo(0, 0);
-  };
   const enter = (email: string) => {
     const user = ref.current.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
     if (!user) return;
     setDevice({ email: user.email, companyId: user.companyScope !== 'all' ? user.companyScope : user.defaultCompanyId || 'all', authScreen: 'app' });
-    setSelectedTxnId(null);
-    setActivePage('dashboard');
+    restart();
   };
   const signInUser: FinanceContextValue['signInUser'] = async (email, password) => {
     const user = ref.current.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
@@ -782,8 +777,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (store(next) === 'refused') return;
     setDevice({ email: s.currentUser.email, companyId: 'all', authScreen: 'app' });
     setPhase('ready');
-    setSelectedTxnId(null);
-    setActivePage('dashboard');
+    restart();
   };
   const mayReplace = () => {
     if (readOnly.current || (!localOnly.current && !cloud.current)) {
@@ -1136,7 +1130,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const gone = s.transactions.filter((t) => set.has(t.id));
       return audit(next, 'Transactions', gone.length > 1 ? 'Entries deleted' : 'Entry deleted', gone.map((t) => `${t.txnCode} ${t.party || t.remarks} ${formatINR(t.amount)}`).slice(0, 8).join('; ') + (gone.length > 8 ? ` and ${gone.length - 8} more` : ''));
     }, ids.length > 1 ? `${ids.length} entries deleted and balances updated` : 'Entry deleted and balance updated', 'info');
-    if (ok) setSelectedTxnId(null);
     return ok;
   };
 
@@ -1640,10 +1633,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isAdmin: can('settings'),
         notifications,
         lastSyncedAt,
-        activePage,
-        setActivePage,
-        selectedTxnId,
-        setSelectedTxnId,
+        here,
+        goTo,
+        goBack,
+        showList,
         toasts,
         pushToast,
         dismissToast,

@@ -3,6 +3,7 @@ import { Download, FileUp, Plus } from 'lucide-react';
 import { isOffered } from '../../lib/features';
 import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
 import type { AppState, BorrowLendNature, RecordPage, Transaction, TransactionType } from '../../types/finance';
@@ -240,7 +241,6 @@ const deleteText = (list: Transaction[]) => {
   return `Account balances are put back.${list.some((t) => t.invoiceId) ? ' The invoice becomes due again.' : ''}${linked ? ' The loan and all its entries go too.' : ''} This can not be undone.`;
 };
 
-type OpenRecord = (page: RecordPage, id: string) => void;
 const RefLink: React.FC<{ open: () => void; children: React.ReactNode }> = ({ open, children }) => (
   <button type="button" onClick={open} className="text-left font-medium text-[#004cb6] hover:underline">
     {children}
@@ -272,8 +272,9 @@ function linkedRecord(s: AppState, t: Transaction): { page: RecordPage; id: stri
   return null;
 }
 
-const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () => void; onDelete: () => void; onRecategorize: () => void }> = ({ t, onOpenRecord, onEdit, onDelete, onRecategorize }) => {
-  const { state, can, setSelectedTxnId } = useFinance();
+const Detail: React.FC<{ t: Transaction; onEdit: () => void; onDelete: () => void; onRecategorize: () => void }> = ({ t, onEdit, onDelete, onRecategorize }) => {
+  const { state, can, goTo, goBack } = useFinance();
+  const onOpenRecord = (page: RecordPage, id: string) => goTo(page, { kind: 'open', id });
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '—';
   const inv = state.invoices.find((i) => i.id === t.invoiceId);
   const loan = state.employeeLoans.find((l) => l.id === t.loanId);
@@ -314,7 +315,7 @@ const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () =>
   const linked = loan || fac ? state.transactions.filter((x) => (loan ? x.loanId === loan.id : x.facilityId === fac!.id)) : [t];
   return (
     <div className="space-y-6">
-      <PageHead title={t.party || 'Not categorized'} onBack={() => setSelectedTxnId(null)}>
+      <PageHead title={t.party || 'Not categorized'} onBack={goBack}>
         <button type="button" className={plainBtn} onClick={onEdit}>
           <Icon name="edit" /> Edit
         </button>
@@ -411,7 +412,7 @@ const Detail: React.FC<{ t: Transaction; onOpenRecord: OpenRecord; onEdit: () =>
 
 /** One uncategorized row, finished in place. */
 const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
-  const { state, categorizeTransaction, setSelectedTxnId } = useFinance();
+  const { state, categorizeTransaction, goTo } = useFinance();
   const settle = useSettleParty();
   const suggest = useSuggest();
   const dir = t.type === 'Income' ? 'in' : 'out';
@@ -427,7 +428,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
   return (
     <tr className="[&>td]:px-4 [&>td]:py-3">
       <td className="whitespace-nowrap">
-        <button type="button" onClick={() => setSelectedTxnId(t.id)} className="text-left">
+        <button type="button" onClick={() => goTo('transactions', { kind: 'open', id: t.id })} className="text-left">
           <span className="block text-[14px]">{formatDisplayDate(t.date)}</span>
           <span className="mt-1 block font-mono text-[#475569]">{t.txnCode}</span>
         </button>
@@ -457,39 +458,33 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
   );
 };
 
-export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null; onClearExternalFormMode: () => void; onOpenRecord: OpenRecord }> = ({ externalFormMode, onClearExternalFormMode, onOpenRecord }) => {
-  const { state, selectedTxnId, setSelectedTxnId, setSelectedCompanyId, deleteTransactions, uncategorizeTransaction } = useFinance();
+export const TransactionsPage: React.FC = () => {
+  const { state, here, goTo, goBack, showList, setSelectedCompanyId, deleteTransactions, uncategorizeTransaction } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const periods = usePeriods();
-  const [tab, setTab] = useState<'all' | 'incomplete'>('all');
-  const [search, setSearch] = useState('');
-  const [account, setAccount] = useState('all');
-  const [type, setType] = useState('all');
-  const [party, setParty] = useState('all');
-  const [by, setBy] = useState('all');
-  const [period, setPeriod] = useState(() => (state.transactions.some((t) => t.date.startsWith(currentMonthISO())) ? currentMonthISO() : 'all'));
+  const [tab, setTab] = useKept<'all' | 'incomplete'>('transactions.tab', 'all');
+  const [search, setSearch] = useKept('transactions.search', '');
+  const [account, setAccount] = useKept('transactions.account', 'all');
+  const [type, setType] = useKept('transactions.type', 'all');
+  const [party, setParty] = useKept('transactions.party', 'all');
+  const [by, setBy] = useKept('transactions.by', 'all');
+  const [period, setPeriod] = useKept('transactions.period', () => (state.transactions.some((t) => t.date.startsWith(currentMonthISO())) ? currentMonthISO() : 'all'));
   const [picked, setPicked] = useState<string[]>([]);
-  const [mode, setMode] = useState<EntryFormMode | null>(null);
-  const [importing, setImporting] = useState(false);
+  const form = here.view?.kind === 'new' ? here.view.id : null;
+  const importing = form === 'import';
+  const mode = importing ? null : (form as EntryFormMode | null);
+  const openTxn = (id: string) => goTo('transactions', { kind: 'open', id });
   const [editId, setEditId] = useState<string | null>(null);
   /** Ids that existed when a form was opened: whatever is new afterwards must be in view. */
   const before = useRef<Set<string> | null>(null);
 
-  const startEntry = (m: EntryFormMode) => {
-    before.current = new Set(state.transactions.map((t) => t.id));
-    setMode(m);
-  };
+  const startEntry = (m: EntryFormMode) => goTo('transactions', { kind: 'new', id: m });
   useEffect(() => {
-    if (!externalFormMode) return;
-    setSelectedTxnId(null);
-    setImporting(false);
-    before.current = new Set(state.transactions.map((t) => t.id));
-    setMode(externalFormMode);
-    onClearExternalFormMode();
-  }, [externalFormMode, onClearExternalFormMode, setSelectedTxnId, state.transactions]);
+    if (form) before.current ??= new Set(state.transactions.map((t) => t.id));
+  }, [form, state.transactions]);
   useEffect(() => {
-    if (mode || importing || !before.current) return;
+    if (form || !before.current) return;
     const added = state.transactions.filter((t) => !before.current!.has(t.id));
     before.current = null;
     if (!added.length) return;
@@ -501,7 +496,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
     const months = [...new Set(added.map((t) => t.date.slice(0, 7)))];
     setPeriod(months.length === 1 ? months[0] : 'all');
     if (state.selectedCompanyId !== 'all' && added.some((t) => t.companyId !== state.selectedCompanyId)) setSelectedCompanyId('all');
-  }, [mode, importing, state.transactions, state.selectedCompanyId, setSelectedCompanyId]);
+  }, [form, state.transactions, state.selectedCompanyId, setSelectedCompanyId]);
 
   const accountOf = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '';
   const co = state.selectedCompanyId;
@@ -528,12 +523,15 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
   const waiting = mine.filter((t) => t.incomplete).length;
 
   const drop = async (list: Transaction[]) => {
-    if (await confirm({ title: list.length > 1 ? `Delete ${list.length} transactions?` : `Delete ${list[0].txnCode}?`, text: deleteText(list), confirmLabel: 'Delete', danger: true })) if (deleteTransactions(list.map((t) => t.id))) setPicked([]);
+    if (await confirm({ title: list.length > 1 ? `Delete ${list.length} transactions?` : `Delete ${list[0].txnCode}?`, text: deleteText(list), confirmLabel: 'Delete', danger: true })) if (deleteTransactions(list.map((t) => t.id))) {
+      setPicked([]);
+      if (txn) goBack();
+    }
   };
   /** Back to Incomplete, with the row in view so the right category can be chosen. */
   const recategorize = (t: Transaction) => {
     if (!uncategorizeTransaction(t.id)) return;
-    setSelectedTxnId(null);
+    showList();
     setTab('incomplete');
     setSearch(t.txnCode);
     setAccount('all');
@@ -547,14 +545,14 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
     </Modal>
   );
 
-  const txn = state.transactions.find((t) => t.id === selectedTxnId);
-  useCompanySwitch(txn && [txn.companyId, state.accounts.find((a) => a.id === txn.toAccountId)?.companyId], () => setSelectedTxnId(null));
-  if (mode) return <NewEntry mode={mode} onMode={setMode} onDone={() => setMode(null)} onCancel={() => setMode(null)} />;
-  if (importing) return <ImportWizard onDone={() => setImporting(false)} />;
+  const txn = state.transactions.find((t) => t.id === here.view?.id);
+  useCompanySwitch(txn && [txn.companyId, state.accounts.find((a) => a.id === txn.toAccountId)?.companyId], showList);
+  if (mode) return <NewEntry mode={mode} onMode={startEntry} onDone={goBack} onCancel={goBack} />;
+  if (importing) return <ImportWizard onDone={goBack} />;
   if (txn)
     return (
       <>
-        <Detail key={txn.id} t={txn} onOpenRecord={onOpenRecord} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} onRecategorize={() => recategorize(txn)} />
+        <Detail key={txn.id} t={txn} onEdit={() => setEditId(txn.id)} onDelete={() => void drop([txn])} onRecategorize={() => recategorize(txn)} />
         {editor}
       </>
     );
@@ -592,10 +590,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
             <button
               type="button"
               className={`${plainBtn} !h-[30px] !px-2.5 !text-[12px]`}
-              onClick={() => {
-                before.current = new Set(state.transactions.map((t) => t.id));
-                setImporting(true);
-              }}
+              onClick={() => goTo('transactions', { kind: 'new', id: 'import' })}
             >
               <FileUp className="h-4 w-4" /> Import
             </button>
@@ -638,7 +633,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
         ) : (
           <Table heads={[<input key="all" type="checkbox" aria-label="Select this page" checked={allPicked} onChange={() => setPicked(allPicked ? [] : shown.map((t) => t.id))} className={round} />, 'Txn Date & ID', 'Party / Vendor', 'Remarks', 'Account', 'Type', 'Amount>', 'Action>']}>
             {shown.map((t) => (
-              <tr key={t.id} onClick={() => setSelectedTxnId(t.id)} className="cursor-pointer hover:bg-[#f8fafc] [&>td]:px-4 [&>td]:py-2.5">
+              <tr key={t.id} onClick={() => openTxn(t.id)} className="cursor-pointer hover:bg-[#f8fafc] [&>td]:px-4 [&>td]:py-2.5">
                 <td className="w-12" onClick={(e) => e.stopPropagation()}>
                   <input type="checkbox" aria-label={`Select ${t.txnCode}`} checked={picked.includes(t.id)} onChange={() => setPicked((p) => (p.includes(t.id) ? p.filter((x) => x !== t.id) : [...p, t.id]))} className={round} />
                 </td>
@@ -649,7 +644,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
                 <td className="max-w-[230px]">
                   <Two
                     a={
-                      <button type="button" className="text-left hover:underline" onClick={(e) => (e.stopPropagation(), setSelectedTxnId(t.id))}>
+                      <button type="button" className="text-left hover:underline" onClick={(e) => (e.stopPropagation(), openTxn(t.id))}>
                         {t.type === 'Transfer' ? 'Internal Transfer' : t.party || 'Not categorized'}
                       </button>
                     }
@@ -670,7 +665,7 @@ export const TransactionsPage: React.FC<{ externalFormMode: EntryFormMode | null
                   <Amount t={t} />
                 </td>
                 <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                  <RowMenu label={`Actions for ${t.txnCode}`} items={[{ label: 'View Details', onClick: () => setSelectedTxnId(t.id) }, { label: 'Edit', onClick: () => setEditId(t.id) }, ...(t.bank ? [{ label: 'Change Category', onClick: () => recategorize(t) }] : []), { label: 'Delete', danger: true, onClick: () => void drop([t]) }]} />
+                  <RowMenu label={`Actions for ${t.txnCode}`} items={[{ label: 'View Details', onClick: () => openTxn(t.id) }, { label: 'Edit', onClick: () => setEditId(t.id) }, ...(t.bank ? [{ label: 'Change Category', onClick: () => recategorize(t) }] : []), { label: 'Delete', danger: true, onClick: () => void drop([t]) }]} />
                 </td>
               </tr>
             ))}

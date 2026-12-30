@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, MoreVertical, Upload, X } from 'lucide-react
 import { isOffered } from '../../lib/features';
 import { Icon } from './Icon';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { ATTACHMENT_ACCEPT, attachmentUrl, saveFile, uploadAttachment } from '../../lib/platform';
 import { fyLabel, fyMonths, fyStartMonth, fyYearOf } from '../../lib/ledger';
 import { currentMonthISO, formatINR, formatMonthLabel, shiftMonth, toCSV, todayISO } from '../../utils/format';
@@ -306,9 +307,14 @@ export const AccountOptions: React.FC<{ only?: (t: { id: string; type: string; c
 
 /** Closes an open record when the sidebar switches to a company it does not belong to. */
 export function useCompanySwitch(companyIds: Array<string | undefined> | undefined, close: () => void) {
-  const co = useFinance().state.selectedCompanyId;
-  const last = useRef(co);
+  const { state, here } = useFinance();
+  const co = state.selectedCompanyId;
+  const seen = useRef(here);
+  const last = useRef(here.company);
   useEffect(() => {
+    // Coming back to something opened under another company counts as a switch too.
+    if (seen.current !== here) last.current = here.company;
+    seen.current = here;
     if (last.current === co) return;
     last.current = co;
     if (co !== 'all' && companyIds && !companyIds.includes(co)) close();
@@ -447,8 +453,9 @@ export const Two: React.FC<{ a: React.ReactNode; b?: React.ReactNode; mono?: boo
   </>
 );
 export function usePaged<T>(rows: T[], size: number, resetKey: string) {
-  const [page, setPage] = useState(1);
-  useEffect(() => setPage(1), [resetKey]);
+  const [held, setHeld] = useKept(`${useFinance().here.page}.paged-${size}`, { key: resetKey, page: 1 });
+  const page = held.key === resetKey ? held.page : 1;
+  const setPage = (n: number) => setHeld({ key: resetKey, page: n });
   const pages = Math.max(1, Math.ceil(rows.length / size));
   const at = Math.min(page, pages);
   return { shown: rows.slice((at - 1) * size, at * size), at, pages, setPage, size, total: rows.length };

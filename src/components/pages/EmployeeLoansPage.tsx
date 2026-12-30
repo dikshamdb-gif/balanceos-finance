@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
-import type { EmployeeLoan, StartAt } from '../../types/finance';
+import { useKept } from '../../context/trail';
+import type { EmployeeLoan } from '../../types/finance';
 import { loanInterest, loanLeft, loanTotal } from '../../lib/loanMath';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
@@ -12,16 +13,17 @@ import { Modal } from '../ui/Modal';
 
 const tone = (s: string) => (s === 'Active' ? 'blue' : 'green');
 
-export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => {
-  const { state, deleteEmployeeLoan, setSelectedTxnId, setActivePage } = useFinance();
+export const EmployeeLoansPage: React.FC = () => {
+  const { state, deleteEmployeeLoan, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
-  const [search, setSearch] = useState('');
-  const [find, setFind] = useState('');
-  const [status, setStatus] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(startId || null);
-  const [editing, setEditing] = useState(false);
-  useEffect(() => onStarted?.(), [onStarted]);
-  const [adding, setAdding] = useState<'new' | 'existing' | null>(null);
+  const [search, setSearch] = useKept('employee-loans.search', '');
+  const [find, setFind] = useKept('employee-loans.find', '');
+  const [status, setStatus] = useKept('employee-loans.status', 'all');
+  const openId = here.view && here.view.kind !== 'new' ? here.view.id : null;
+  const setOpenId = (id: string) => goTo('employee-loans', { kind: 'open', id });
+  const editing = here.view?.kind === 'edit';
+  const adding = here.view?.kind === 'new' ? (here.view.id as 'new' | 'existing') : null;
+  const setAdding = (id: 'new' | 'existing') => goTo('employee-loans', { kind: 'new', id });
   const [paying, setPaying] = useState<EmployeeLoan | null>(null);
 
   const mine = useMemo(() => state.employeeLoans.filter((l) => state.selectedCompanyId === 'all' || l.companyId === state.selectedCompanyId), [state.employeeLoans, state.selectedCompanyId]);
@@ -31,10 +33,10 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
   const due = mine.reduce((n, l) => n + loanLeft(l), 0);
   const got = mine.reduce((n, l) => n + l.recoveredAmount, 0);
   const l = state.employeeLoans.find((x) => x.id === openId);
-  useCompanySwitch(l && [l.companyId], () => (setOpenId(null), setEditing(false)));
+  useCompanySwitch(l && [l.companyId], showList);
   const account = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName;
   const remove = async (x: EmployeeLoan) => {
-    if (await confirm({ title: `Delete ${x.code}?`, text: `${x.employeeName}'s loan and all its entries go, and account balances are put back. It can not be undone.`, confirmLabel: 'Delete loan', danger: true })) if (deleteEmployeeLoan(x.id)) setOpenId(null);
+    if (await confirm({ title: `Delete ${x.code}?`, text: `${x.employeeName}'s loan and all its entries go, and account balances are put back. It can not be undone.`, confirmLabel: 'Delete loan', danger: true })) if (deleteEmployeeLoan(x.id) && l) goBack();
   };
   const modal = (
     <Modal open={paying !== null} onClose={() => setPaying(null)} title="Record Repayment" subtitle={paying ? `${paying.code} • ${paying.employeeName}` : undefined}>
@@ -45,7 +47,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
   if (adding)
     return (
       <div className="space-y-6">
-        <PageHead title={adding === 'new' ? 'New Loan' : 'Already Disbursed Loan'} onBack={() => setAdding(null)} />
+        <PageHead title={adding === 'new' ? 'New Loan' : 'Already Disbursed Loan'} onBack={goBack} />
         <Segmented
           label="Loan type"
           value={adding}
@@ -55,15 +57,15 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
             { id: 'existing', label: 'Already disbursed loan' },
           ]}
         />
-        <EmployeeLoanForm key={adding} existing={adding === 'existing'} onDone={() => setAdding(null)} onCancel={() => setAdding(null)} />
+        <EmployeeLoanForm key={adding} existing={adding === 'existing'} onDone={goBack} onCancel={goBack} />
       </div>
     );
 
   if (l && editing)
     return (
       <div className="space-y-6">
-        <PageHead title={`Edit ${l.code}`} sub={l.employeeName} onBack={() => setEditing(false)} />
-        <EmployeeLoanForm loan={l} existing={!state.transactions.some((t) => t.loanId === l.id && t.loanAction === 'disburse')} onDone={() => setEditing(false)} onCancel={() => setEditing(false)} />
+        <PageHead title={`Edit ${l.code}`} sub={l.employeeName} onBack={goBack} />
+        <EmployeeLoanForm loan={l} existing={!state.transactions.some((t) => t.loanId === l.id && t.loanAction === 'disburse')} onDone={goBack} onCancel={goBack} />
       </div>
     );
 
@@ -80,9 +82,9 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
     const events = history.filter((e) => !w || `${e.channel} ${e.utr} ${e.remarks} ${e.amount}`.toLowerCase().includes(w));
     return (
       <div className="space-y-5">
-        <PageHead title={l.employeeName} onBack={() => setOpenId(null)} chips={<Badge label={l.status} tone={tone(l.status)} />}>
+        <PageHead title={l.employeeName} onBack={goBack} chips={<Badge label={l.status} tone={tone(l.status)} />}>
           <SearchBox label="Search repayments" value={find} onChange={setFind} />
-          <button type="button" className={plainBtn} onClick={() => setEditing(true)}>
+          <button type="button" className={plainBtn} onClick={() => goTo('employee-loans', { kind: 'edit', id: l.id })}>
             <Icon name="edit" /> Edit
           </button>
           {l.status === 'Active' && (
@@ -129,8 +131,7 @@ export const EmployeeLoansPage: React.FC<StartAt> = ({ startId, onStarted }) => 
                 key={e.id}
                 className={rowCls}
                 onClick={() => {
-                  setSelectedTxnId(e.id);
-                  setActivePage('transactions');
+                  goTo('transactions', { kind: 'open', id: e.id });
                 }}
               >
                 <td className="whitespace-nowrap">

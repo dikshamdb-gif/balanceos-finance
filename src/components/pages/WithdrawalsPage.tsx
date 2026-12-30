@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { UserPlus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
+import { useKept } from '../../context/trail';
 import { inPeriod } from '../../lib/ledger';
-import type { PartnerProfile, StartAt } from '../../types/finance';
+import type { PartnerProfile } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR } from '../../utils/format';
 import { WithdrawForm } from '../forms/Forms';
 import { Badge, toneForStatus } from '../ui/Badge';
@@ -46,15 +47,15 @@ const PartnerForm: React.FC<{ partner?: PartnerProfile; onDone: () => void }> = 
   );
 };
 
-export const WithdrawalsPage: React.FC<StartAt> = ({ startId, onStarted }) => {
-  const { state, isAdmin, approveWithdrawal, rejectWithdrawal, setActivePage, setSelectedTxnId } = useFinance();
+export const WithdrawalsPage: React.FC = () => {
+  const { state, isAdmin, approveWithdrawal, rejectWithdrawal, here, goTo, goBack } = useFinance();
   const confirm = useConfirm();
   const periods = usePeriods();
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('all');
-  const [period, setPeriod] = useState('all');
-  const [openId, setOpenId] = useState<string | null>(startId || null);
-  useEffect(() => onStarted?.(), [onStarted]);
+  const [search, setSearch] = useKept('withdrawals.search', '');
+  const [status, setStatus] = useKept('withdrawals.status', 'all');
+  const [period, setPeriod] = useKept('withdrawals.period', 'all');
+  const openId = here.view && here.view.kind !== 'new' ? here.view.id : null;
+  const setOpenId = (id: string) => goTo('withdrawals', { kind: 'open', id });
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState<PartnerProfile | 'new' | null>(null);
   const month = currentMonthISO();
@@ -93,8 +94,7 @@ export const WithdrawalsPage: React.FC<StartAt> = ({ startId, onStarted }) => {
           onClick={() => {
             const t = state.transactions.find((x) => x.withdrawalId === w.id);
             if (!t) return;
-            setSelectedTxnId(t.id);
-            setActivePage('transactions');
+            goTo('transactions', { kind: 'open', id: t.id });
           }}
         >
           <td className="whitespace-nowrap">
@@ -146,7 +146,7 @@ export const WithdrawalsPage: React.FC<StartAt> = ({ startId, onStarted }) => {
   if (open)
     return (
       <div className="space-y-5">
-        <PageHead title={open.p.name} sub={[open.p.email, open.p.roleTitle].filter(Boolean).join(' • ')} onBack={() => setOpenId(null)} chips={tag(open.pct)}>
+        <PageHead title={open.p.name} sub={[open.p.email, open.p.roleTitle].filter(Boolean).join(' • ')} onBack={goBack} chips={tag(open.pct)}>
           <SearchBox label="Search withdrawals" value={search} onChange={setSearch} />
           <MonthPager value={period} onChange={setPeriod} />
           {isAdmin && (
