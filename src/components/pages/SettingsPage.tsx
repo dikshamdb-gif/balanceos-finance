@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
 import { ADMIN_ROLE_ID, useFinance, type PermissionKey } from '../../context/FinanceContext';
-import type { Company, UserItem } from '../../types/finance';
+import { roleOf } from '../../lib/partners';
+import type { Company, RolePermissionMatrix, UserItem } from '../../types/finance';
 import { formatDateTime } from '../../utils/format';
 import { CompanyFields, checkCompany, emptyCompany, type CompanyDraft } from '../forms/CompanyFields';
 import { Badge, toneForStatus } from '../ui/Badge';
@@ -25,7 +26,7 @@ const PERMS: Array<[PermissionKey, string, string]> = [
   ['banking', 'Banking', 'Manage accounts, ledgers and transfers'],
   ['borrowLend', 'Borrow & Lend', 'Create facilities and record settlements'],
   ['employeeLoans', 'Employee Loans', 'Give loans and record recovery'],
-  ['withdrawals', 'Withdrawals', 'Record partner withdrawals'],
+  ['withdrawals', 'Withdrawals', 'Be a partner and record withdrawals'],
   ['taxes', 'Taxes', 'View GST and TDS'],
   ['settings', 'Settings', 'Change organization, users and roles'],
 ];
@@ -117,6 +118,10 @@ export const SettingsPage: React.FC = () => {
   const logs = state.auditLogs.filter((l) => (auditModule === 'all' || l.module === auditModule) && (!q || `${l.actor} ${l.action} ${l.details}`.toLowerCase().includes(q)));
 
   const paged = usePaged(logs, 12, `${q}|${auditModule}`);
+  /** Role switches not saved yet, by role id. */
+  const [picks, setPicks] = useState<Record<string, boolean>>({});
+  const mayDraw = (r: RolePermissionMatrix) => picks[r.id] ?? r.permissions.withdrawals;
+  const partnersIn = (r: RolePermissionMatrix) => state.partners.filter((p) => roleOf(state, p) === r.name).map((p) => p.name).join(', ');
   const managed = state.roles.find((r) => r.id === managing);
   const head = (title: string, sub?: string, right?: React.ReactNode) => (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e2e8f0] px-6 py-4">
@@ -237,7 +242,7 @@ export const SettingsPage: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               const { limit, ...rest } = policy;
-              updateWithdrawalPolicy({ ...rest, globalMonthlyLimit: Number(limit) || 0 });
+              if (updateWithdrawalPolicy({ ...rest, globalMonthlyLimit: Number(limit) || 0 }, picks)) setPicks({});
             }}
           >
             {head('Withdrawal Policy & Alert Thresholds', 'A partner with an own limit keeps it.', <button type="submit" className={primaryBtn}>Save Policy</button>)}
@@ -245,6 +250,28 @@ export const SettingsPage: React.FC = () => {
               <Field label="Global Monthly Limit per Partner (₹)" className="max-w-[320px]">
                 <input type="number" min="1" required value={policy.limit} onChange={(e) => setPolicy({ ...policy, limit: e.target.value })} />
               </Field>
+              <fieldset>
+                <legend className="text-[13px] font-medium">Roles that can withdraw</legend>
+                <p className="mt-0.5 text-[12px] text-[#475569]">Only people with these roles can be partners. Each partner records their own withdrawals, a Founder anyone's.</p>
+                <div className="mt-3 divide-y divide-[#e2e8f0] rounded-[8px] border border-[#e2e8f0]">
+                  {state.roles.map((r) => {
+                    const names = partnersIn(r);
+                    const leaving = names && r.permissions.withdrawals && !mayDraw(r);
+                    const joining = names && !r.permissions.withdrawals && mayDraw(r);
+                    return (
+                      <div key={r.id} className="flex items-center justify-between gap-4 px-4 py-3">
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-medium">{r.name}</p>
+                          <p className={`mt-0.5 text-[12px] ${leaving ? 'text-[#92400e]' : 'text-[#475569]'}`}>
+                            {r.id === ADMIN_ROLE_ID ? `Always allowed${names ? ` • ${names}` : ''}` : leaving ? `${names} will leave the partner list. Old withdrawals stay.` : joining ? `${names} will be a partner again.` : mayDraw(r) ? names || 'No partner has this role yet' : 'Can not withdraw'}
+                          </p>
+                        </div>
+                        <Toggle label={`${r.name} can withdraw`} on={mayDraw(r)} disabled={r.id === ADMIN_ROLE_ID} onChange={() => setPicks({ ...picks, [r.id]: !mayDraw(r) })} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </fieldset>
               <div className="grid gap-4 md:grid-cols-2">
                 {sw('requireFounderApproval', 'Founder approval over limit', 'The request waits until it is approved')}
                 {sw('pausePayoutOnOverLimit', 'Pause payout over limit', 'No money moves until it is approved')}

@@ -7,7 +7,7 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
-import { barredRole, drawRefusal } from '../lib/partners';
+import { barredRole, drawRefusal, roleOf } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
 import { COLLECTIONS, CloudStore, SETTINGS, diff, toWorkspace, type Doc, type SyncState } from '../lib/store';
@@ -220,7 +220,8 @@ interface FinanceContextValue {
   addCompany: (company: Omit<Company, 'id'>) => boolean;
   updateCompany: (id: string, patch: Partial<Omit<Company, 'id'>>) => boolean;
   deleteCompany: (id: string) => boolean;
-  updateWithdrawalPolicy: (policy: WithdrawalPolicy) => boolean;
+  /** `roles` says, by role id, which roles may withdraw from now on; roles left out stay as they are. */
+  updateWithdrawalPolicy: (policy: WithdrawalPolicy, roles?: Record<string, boolean>) => boolean;
   inviteUser: (user: Omit<UserItem, 'id' | 'status' | 'twoFactorEnabled'>) => boolean;
   updateUser: (id: string, patch: Partial<Pick<UserItem, 'role' | 'companyScope' | 'name' | 'phone' | 'status'>>) => boolean;
   removeUser: (id: string) => boolean;
@@ -1463,7 +1464,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('settings', (s) => {
       if (!p.name.trim()) return 'Enter the partner name';
       const role = barredRole(s, p);
-      if (role) return `${p.name.trim()} is ${role} in the team. Give them the Partner role in Settings first`;
+      if (role) return `${role} can not withdraw. Allow the role in Settings, Withdrawal Policy`;
+      const twin = !id && s.partners.find((x) => (p.email.trim() ? same(x.email, p.email.trim()) : same(x.name, p.name.trim())));
+      if (twin) return `${twin.name} is already a partner`;
       if (!(p.monthlyLimit >= 0)) return 'Enter a valid limit';
       const partners = id ? s.partners.map((x) => (x.id === id ? { ...x, ...p, name: p.name.trim() } : x)) : [...s.partners, { ...p, name: p.name.trim(), id: uid('part'), seq: seqNow() }];
       return audit({ ...s, partners }, 'Withdrawals', id ? 'Partner updated' : 'Partner added', `${p.name.trim()}, limit ${formatINR(p.monthlyLimit)} a month.`);
@@ -1557,12 +1560,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (used) return 'This company has accounts or entries, so it can not be deleted';
       return audit({ ...s, companies: s.companies.filter((c) => c.id !== id) }, 'Settings', 'Company deleted', s.companies.find((c) => c.id === id)?.name || '');
     }, 'Company deleted', 'info');
-  const updateWithdrawalPolicy = (p: WithdrawalPolicy) =>
+  const updateWithdrawalPolicy = (p: WithdrawalPolicy, picks: Record<string, boolean> = {}) =>
     change('settings', (s) => {
       if (!(p.globalMonthlyLimit > 0)) return 'Enter a monthly limit above zero';
       // Partners who were on the old standard limit follow the new one; individual limits stay.
       const partners = s.partners.map((x) => (x.monthlyLimit === s.withdrawalPolicy.globalMonthlyLimit ? { ...x, monthlyLimit: p.globalMonthlyLimit, annualLimit: p.globalMonthlyLimit * 12 } : x));
-      return audit({ ...s, withdrawalPolicy: p, partners }, 'Settings', 'Withdrawal policy updated', `Standard limit ${formatINR(p.globalMonthlyLimit)} a month.`);
+      const roles = s.roles.map((r) => (r.id !== ADMIN_ROLE_ID && r.id in picks && picks[r.id] !== r.permissions.withdrawals ? { ...r, permissions: { ...r.permissions, withdrawals: picks[r.id] } } : r));
+      const allowed = roles.filter((r) => r.permissions.withdrawals).map((r) => r.name).join(', ');
+      return audit({ ...s, withdrawalPolicy: p, partners, roles }, 'Settings', 'Withdrawal policy updated', `Standard limit ${formatINR(p.globalMonthlyLimit)} a month. Roles that can withdraw: ${allowed}.`);
     }, 'Withdrawal policy saved');
 
   const lastAdmin = (s: AppState, id: string) => {
@@ -1604,6 +1609,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!r) return s;
       if (id === ADMIN_ROLE_ID) return 'Founder / Admin can not be deleted';
       if (s.users.some((u) => u.role === r.name)) return 'People still have this role. Change their role first.';
+      if (s.partners.some((p) => roleOf(s, p) === r.name)) return 'A partner still has this role. Change their role first.';
       return audit({ ...s, roles: s.roles.filter((x) => x.id !== id) }, 'Settings', 'Role deleted', r.name);
     }, 'Role deleted', 'info');
   const toggleNotificationPref = (id: string, channel: 'web' | 'email') =>
