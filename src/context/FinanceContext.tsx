@@ -7,6 +7,7 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
+import { invoiceFields } from '../lib/receipts';
 import { barredRole, drawRefusal, dropPartners, hasWaiting, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
@@ -116,6 +117,8 @@ export interface TransactionPatch {
   utr: string;
   attachmentName?: string;
   attachmentId?: string;
+  /** Income only: the invoice it pays, or '' for none. Left out, the link stays. */
+  invoiceId?: string;
 }
 
 export type InvoiceDraft = Omit<Invoice, 'id' | 'paidAmount' | 'status' | 'seq'>;
@@ -1059,6 +1062,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!(p.amount > 0) && !(p.amount === 0 && t.type === 'Income' && t.invoiceId && p.tdsAmount > 0)) return 'Enter an amount above zero';
       if (!p.party.trim()) return 'Enter the party name';
       const plain = t.type === 'Income' || t.type === 'Expense';
+      const wanted = t.type === 'Income' ? p.invoiceId ?? t.invoiceId ?? '' : t.invoiceId || '';
+      const relinked = wanted !== (t.invoiceId || '');
+      const inv = s.invoices.find((i) => i.id === wanted);
+      if (relinked && wanted && !inv) return 'That invoice no longer exists';
+      if (relinked && inv && inv.companyId !== t.companyId) return `${inv.invoiceNo} belongs to another company`;
+      if (relinked && inv && !same(inv.client, p.party)) return `${inv.invoiceNo} is for ${inv.client}. Choose that client or another invoice`;
       const twoLegs = t.type === 'Transfer' || t.type === 'Inter-Company';
       const toAccountId = twoLegs ? p.toAccountId || t.toAccountId : undefined;
       if (twoLegs && toAccountId === p.accountId) return 'Choose two different accounts';
@@ -1086,9 +1095,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? { gstInclusive: p.gstInclusive, gstRate: p.gstInclusive ? p.gstRate : 0, gstAmount: p.gstInclusive ? gstInside(amount + tds, p.gstRate) : 0, tdsAmount: tds || undefined }
           : {}),
         ...(t.currency === 'USD' && t.exchangeRate ? { foreignAmount: round2(amount / t.exchangeRate) } : {}),
+        ...(relinked ? invoiceFields(t, inv, amount, tds, p.gstInclusive ? p.gstRate : 0) : {}),
       };
-      if (t.invoiceId) {
-        const over = overpays(s, t.invoiceId, next, t.id);
+      if (wanted) {
+        const over = overpays(s, wanted, next, t.id);
         if (over) return over;
       }
       const f = s.facilities.find((x) => x.id === t.facilityId);
@@ -1123,7 +1133,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         },
         'Transactions',
         'Entry edited',
-        `${t.txnCode}: ${formatINR(t.amount)} → ${formatINR(amount)}, ${accountName(s, p.accountId)}.`
+        `${t.txnCode}: ${formatINR(t.amount)} → ${formatINR(amount)}, ${accountName(s, p.accountId)}.${relinked ? ` Invoice ${s.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo || 'none'} → ${inv?.invoiceNo || 'none'}.` : ''}`
       );
     }, 'Changes saved');
 

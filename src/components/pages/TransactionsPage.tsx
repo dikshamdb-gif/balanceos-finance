@@ -4,9 +4,11 @@ import { isOffered } from '../../lib/features';
 import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
+import { dueWithout, invoicesFor, likelyTds, noteFor } from '../../lib/receipts';
+import { same } from '../../lib/parties';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
-import type { AppState, BorrowLendNature, RecordPage, Transaction, TransactionType } from '../../types/finance';
+import type { AppState, BorrowLendNature, Invoice, RecordPage, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMoney, formatMonthLabel, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
@@ -111,9 +113,12 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const { state, updateTransaction, reclassifyTransaction } = useFinance();
   const settle = useSettleParty();
   const { ensure } = useParties();
-  const inv = t.type === 'Income' && t.currency !== 'USD' ? state.invoices.find((i) => i.id === t.invoiceId) : undefined;
+  const [link, setLink] = useState(t.invoiceId || '');
+  const bill = t.type === 'Income' ? state.invoices.find((i) => i.id === link) : undefined;
+  const usd = bill ? bill.currency === 'USD' : t.currency === 'USD';
+  const inv = usd ? undefined : bill;
   // What the invoice needs without this receipt.
-  const due = inv ? round2(inv.totalAmount - inv.paidAmount + t.amount + (t.tdsAmount || 0)) : 0;
+  const due = inv ? dueWithout(inv, t) : 0;
   const was = kindOf(t);
   /** The loan or partner this entry is booked against can be corrected without changing the type. */
   const relink = ['borrow-repay', 'lend-back', 'employee-back', 'withdraw'].includes(was);
@@ -129,6 +134,19 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const [f, setF] = useState({ date: t.date, party: t.party, account: t.accountId, to: t.toAccountId || '', amount: String(t.amount), gst: String((t.gstInclusive && t.gstRate) || ''), tds: String(t.tdsAmount || ''), utr: t.utr || '', remarks: t.remarks });
   const [file, setFile] = useState<Attachment | null>(t.attachmentName ? { name: t.attachmentName, id: t.attachmentId } : null);
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const choose = (id: string) => {
+    const next = state.invoices.find((i) => i.id === id);
+    const party = next?.client || f.party;
+    setLink(id);
+    set({ party, tds: next ? String((next.currency === 'INR' && (id === t.invoiceId ? t.tdsAmount : likelyTds(next, t, Number(f.amount) || 0))) || '') : f.tds, remarks: id === (t.invoiceId || '') ? t.remarks : noteFor(f.remarks, next, party) });
+  };
+  const bills = invoicesFor(state, t, f.party);
+  const billOption = (i: Invoice, client = '') => (
+    <option key={i.id} value={i.id}>
+      {i.invoiceNo}
+      {client && ` — ${client}`} ({i.id === t.invoiceId ? 'linked now' : `${formatMoney(dueWithout(i, t), i.currency)} due`})
+    </option>
+  );
   const retype = (kind: BankKind) => {
     if (kind === was) {
       setC(first);
@@ -161,7 +179,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         }
         const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor', t.companyId) : f.party;
         if (!party) return;
-        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined })) onDone();
+        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined, invoiceId: t.type === 'Income' ? link : undefined })) onDone();
       }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
@@ -180,7 +198,28 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           </div>
         ) : (
           <Field label="Vendor / Party">
-            <PartyPicker kind={t.type === 'Income' ? 'client' : 'vendor'} companyId={t.companyId} required readOnly={!plain} value={f.party} onChange={(party) => set({ party })} />
+            <PartyPicker
+              kind={t.type === 'Income' ? 'client' : 'vendor'}
+              companyId={t.companyId}
+              required
+              readOnly={!plain}
+              value={f.party}
+              onChange={(party) => {
+                // An invoice of another client can not stay linked.
+                const off = bill && !same(bill.client, party);
+                if (off) setLink('');
+                set({ party, ...(off ? { remarks: noteFor(f.remarks, undefined, party) } : {}) });
+              }}
+            />
+          </Field>
+        )}
+        {was === 'income' && !moved && (
+          <Field label="Linked Invoice" hint={bill && usd && t.currency !== 'USD' ? `Counts as paying the ${formatMoney(dueWithout(bill, t), 'USD')} due in full.` : !bills.mine.length ? `No open invoice for ${f.party || 'this client'}. Create it in Invoices, then choose it here.` : undefined}>
+            <select value={bill?.id || ''} onChange={(e) => choose(e.target.value)}>
+              <option value="">Direct income (no invoice)</option>
+              {bills.mine.map((i) => billOption(i))}
+              {bills.others.length > 0 && <optgroup label="Other clients">{bills.others.map((i) => billOption(i, i.client))}</optgroup>}
+            </select>
           </Field>
         )}
         <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
@@ -204,9 +243,9 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             <ExtraCell {...cat} />
           </div>
         )}
-        {plain && (moved || t.currency !== 'USD') && (
+        {plain && (moved || !usd) && (
           <>
-            {!c.invoiceId && (
+            {!c.invoiceId && (moved || !bill) && (
               <Field label="Inclusive GST (%)">
                 <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
               </Field>
