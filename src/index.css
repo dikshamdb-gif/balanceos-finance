@@ -67,7 +67,9 @@ select optgroup {
   }
   select {
     align-items: center;
-    overflow: hidden;
+    /* Long text stops before the arrow */
+    overflow: clip;
+    overflow-clip-margin: content-box;
     white-space: nowrap;
   }
   select::picker-icon {

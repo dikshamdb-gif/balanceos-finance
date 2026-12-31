@@ -167,7 +167,7 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, compan
       onChange={(e) => {
         onChange({ ...value, target: e.target.value });
       }}
-      className={`${className} truncate !pr-8 disabled:bg-[#f8fafc] disabled:text-[#64748b]`}
+      className={`${className} disabled:bg-[#f8fafc] disabled:text-[#64748b]`}
     >
       <option value="">{list.length ? prompt : NONE[value.kind] || 'Add another account first'}</option>
       {list.map((x) => (
