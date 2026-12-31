@@ -27,6 +27,19 @@ export const MonthOptions: React.FC<{ from?: number; to?: number; keep?: string 
   );
 };
 
+/** The month of a salary, or another kind of pay kept in the same subfolder. */
+export const PayForOptions: React.FC<{ keep?: string }> = ({ keep }) => (
+  <>
+    <optgroup label="Salary of">
+      <MonthOptions keep={keep && /^\d/.test(keep) ? keep : undefined} />
+    </optgroup>
+    <optgroup label="Other pay">
+      <option>Bonus</option>
+      <option>Compensation</option>
+    </optgroup>
+  </>
+);
+
 /** Says in plain words what saving will do, so a wrong choice is seen before it is made. */
 export const Effect: React.FC<{ lines: Array<string | false | undefined> }> = ({ lines }) => {
   const said = lines.filter(Boolean);
@@ -54,7 +67,10 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
   const [emiTyped, setEmi] = useState<string | null>(null);
   const [file, setFile] = useState<Attachment | null>(null);
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
-  const kind = types.find((t) => keyOf(t) === on)?.kind;
+  const picked = types.find((t) => keyOf(t) === on)?.kind;
+  /** Bonus and compensation sit in the Salary subfolder, chosen in place of a month. */
+  const other = picked === 'salary' && (f.month === 'Bonus' || f.month === 'Compensation') ? f.month : undefined;
+  const kind = other ? 'bonus' : picked;
   const sub = folder.subs?.find((x) => x.id === on);
   const who = folder.name.trim().split(/\s+/)[0];
 
@@ -69,8 +85,8 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
   const debt = back.find((x) => x.id === f.target) || back[0];
   const claim = claims.find((c) => c.t.id === f.target);
 
-  const full = salaryFor(folder, f.month);
-  const paid = salaryPaid(state, folder.id, f.month);
+  const full = other ? 0 : salaryFor(folder, f.month);
+  const paid = other ? 0 : salaryPaid(state, folder.id, f.month);
   const usual = (x?: { installmentAmount: number } & Parameters<typeof loanLeft>[0]) => (x ? Math.min(loanLeft(x), x.installmentAmount || loanLeft(x)) : 0);
   const left = kind === 'payback' ? (claim ? claim.left : owedClaims) : kind === 'loan-back' ? (loan ? loanLeft(loan) : 0) : debt ? loanLeft(debt) : 0;
   const amount = amountTyped ?? text(kind === 'salary' ? Math.max(0, round2(full - paid)) : kind === 'payback' ? left : kind === 'loan-back' ? usual(loan) : usual(debt));
@@ -91,7 +107,7 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
     const proof = { attachmentName: file?.name, attachmentId: file?.id };
     const base = { accountId: f.account, date: f.date, utr: f.utr, remarks: f.remarks, amount: n, ...proof };
     if (kind === 'salary') return paySalaries({ companyId: folder.companyId, month: f.month, rows: [{ folderId: folder.id, salary: n, emi: num(emi), claims: f.withClaims }], ...base });
-    if (kind === 'bonus' || kind === 'compensation') return addStaffPay({ folderId: folder.id, pay: kind === 'bonus' ? 'Bonus' : 'Compensation', ...base });
+    if (other) return addStaffPay({ folderId: folder.id, pay: other as 'Bonus' | 'Compensation', ...base });
     if (kind === 'own') return addStaffPay({ folderId: folder.id, subId: sub?.id, gstRate: num(f.gst), ...base });
     if (kind === 'payback') return payBack({ folderId: folder.id, claimId: claim?.t.id || '', ...base });
     if (kind === 'loan-back') return recordEmployeeLoanRecovery({ loanId: loan?.id || '', channel: 'NEFT Transfer', ...base });
@@ -202,14 +218,14 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
           </>
         )}
         {kind === 'own' && gst}
-        {kind === 'salary' && (
+        {picked === 'salary' && (
           <>
             <Field label="Salary For" hint={paid > 0 ? `${formatINR(paid)} is already paid for this month` : undefined}>
               <select value={f.month} onChange={(e) => (setAmount(null), setEmi(null), set({ month: e.target.value }))}>
-                <MonthOptions />
+                <PayForOptions />
               </select>
             </Field>
-            {loans.length > 0 && (
+            {!other && loans.length > 0 && (
               <div className="relative">
                 <Field label="Loan EMI to Deduct (₹)" hint={`${formatINR(round2(loans.reduce((sum, l) => sum + loanLeft(l), 0)))} of the loan is left`}>
                   <input type="number" min="0" step="0.01" placeholder="0.00" value={emi} onChange={(e) => setEmi(e.target.value)} />
@@ -221,7 +237,7 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
                 )}
               </div>
             )}
-            {owedClaims > 0 && (
+            {!other && owedClaims > 0 && (
               <label className="flex items-center gap-2.5 text-[13px] sm:col-span-2">
                 <input type="checkbox" checked={f.withClaims} onChange={(e) => set({ withClaims: e.target.checked })} /> Pay the open reimbursement of {formatINR(owedClaims)} too
               </label>

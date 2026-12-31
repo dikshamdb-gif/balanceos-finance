@@ -4,18 +4,19 @@ import { isOffered } from '../../lib/features';
 import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
-import { finds, placeName, subOf } from '../../lib/subfolders';
+import { finds, placeName, subChoices, subOf } from '../../lib/subfolders';
 import { dueWithout, invoicesFor, likelyTds, noteFor } from '../../lib/receipts';
 import { findFolder, same } from '../../lib/parties';
-import { claimLeft, isStaff, STAFF_PAY } from '../../lib/staff';
+import { claimLeft, isStaff } from '../../lib/staff';
 import { netOfPay } from '../../lib/staffPay';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
-import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
+import { choiceForSub, dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
 import type { AppState, BorrowLendNature, Invoice, RecordPage, StaffPay, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMoney, formatMonthLabel, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
 import { FacilityEventForm, FacilityForm, TransferForm, WithdrawForm } from '../forms/Forms';
-import { MonthOptions, StaffEntry, type StaffKind } from '../forms/StaffForms';
+import { PayForOptions } from '../forms/StaffDialog';
+import { StaffEntry, type StaffKind } from '../forms/StaffForms';
 import { ExtraCell, KindOptions, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForStatus, toneForTxnType } from '../ui/Badge';
@@ -139,6 +140,8 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const folder = findFolder(state.folders, f.party, t.companyId);
   // An older payment to an employee is sorted here: salary, bonus or neither.
   const staff = was === 'expense' && !moved && !t.paidById && can('employeeLoans') && Boolean(t.staffPay || (folder && isStaff(state, folder)));
+  /** The tabs of this employee's folder that money going out can belong to. */
+  const subs = staff && folder ? subChoices(state, folder, 'out', can).filter((x) => x.kind !== 'claim') : [];
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const choose = (id: string) => {
     const next = state.invoices.find((i) => i.id === id);
@@ -168,12 +171,19 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   };
   // Moving an entry to another company's account moves it to that company, but only when its type changes too.
   const company = f.account === t.accountId && !t.toAccountId ? t.companyId : state.accounts.find((a) => a.id === f.account)?.companyId || t.companyId;
-  const cat = { value: c, onChange: setC, accountId: f.account, companyId: company, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
+  const take = (next: BankChoice) => {
+    if (next.kind !== was || was !== 'expense') return setC(next);
+    // Back to the expense it was: the fields of this form say the rest.
+    setC(first);
+    setPay({ ...pay, kind: next.pay || '', sub: next.subId || '' });
+    if (next.party) set({ party: next.party });
+  };
+  const cat = { value: c, onChange: take, accountId: f.account, companyId: company, amount: Number(f.amount) || 0, date: f.date, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
   const k = KINDS[c.kind];
   const taxed = plain && (moved || !usd) && !(staff && pay.kind);
   const gstShown = !c.invoiceId && (moved || !bill);
   /** Half-width fields above the UTR. After an odd number it takes the free half, so no gap is left. */
-  const cells = 5 + [was === 'income' && !moved, staff, staff && pay.kind === 'Salary', two, moved && k.extra === 'months', taxed && gstShown, taxed && !buyer].filter(Boolean).length;
+  const cells = 5 + [was === 'income' && !moved, staff, staff && Boolean(pay.kind), two, moved && k.extra === 'months', taxed && gstShown, taxed && !buyer].filter(Boolean).length;
   const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'claim' ? 'What Is Paid Back' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
   return (
     <form
@@ -235,19 +245,21 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         {staff && (
           <Field label="Subfolder">
             <select
-              value={folder?.subs?.some((x) => x.id === pay.sub) ? pay.sub : pay.kind}
+              value={folder?.subs?.some((x) => x.id === pay.sub) ? pay.sub : pay.kind ? 'salary' : ''}
               onChange={(e) => {
-                const own = folder?.subs?.some((x) => x.id === e.target.value);
-                setPay({ ...pay, kind: own ? '' : (e.target.value as StaffPay | ''), sub: own ? e.target.value : '' });
+                const sub = subs.find((x) => (x.subId || x.kind) === e.target.value);
+                if (!sub || sub.kind === 'own') return setPay({ ...pay, kind: '', sub: sub?.subId || '' });
+                if (sub.kind === 'salary') return setPay({ ...pay, kind: 'Salary', sub: '' });
+                // The other subfolders hold loans and repayments, so the entry becomes one.
+                const next = choiceForSub(state, folder!, sub, Number(f.amount) || 0);
+                retype(next.kind);
+                setC(next);
               }}
             >
               <option value="">Not sorted</option>
-              {STAFF_PAY.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-              {folder?.subs?.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
+              {subs.map((x) => (
+                <option key={x.subId || x.kind} value={x.subId || x.kind}>
+                  {x.label}
                 </option>
               ))}
             </select>
@@ -267,10 +279,16 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             </select>
           </Field>
         )}
-        {staff && pay.kind === 'Salary' && (
+        {staff && pay.kind && (
           <Field label="Salary For">
-            <select value={pay.month} onChange={(e) => setPay({ ...pay, month: e.target.value })}>
-              <MonthOptions from={-24} keep={pay.month} />
+            <select
+              value={pay.kind === 'Salary' ? pay.month : pay.kind}
+              onChange={(e) => {
+                const month = /^\d/.test(e.target.value);
+                setPay({ ...pay, kind: month ? 'Salary' : (e.target.value as StaffPay), ...(month ? { month: e.target.value } : {}) });
+              }}
+            >
+              <PayForOptions keep={pay.month} />
             </select>
           </Field>
         )}
@@ -543,7 +561,7 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
     const guess = suggest(t.remarks, dir, t.accountId);
     return t.draftKind && t.draftKind in KINDS && t.draftKind !== guess.kind ? startChoice(t.draftKind as BankKind) : { ...guess, party: t.party || guess.party };
   });
-  const cat = { value: c, onChange: setC, accountId: t.accountId, companyId: t.companyId, amount: t.amount, dir, name: t.txnCode } as const;
+  const cat = { value: c, onChange: setC, accountId: t.accountId, companyId: t.companyId, amount: t.amount, date: t.date, dir, name: t.txnCode } as const;
   const finish = async () => {
     const choice = await settle(c, t.companyId);
     if (choice) categorizeTransaction(t.id, choice);
@@ -556,13 +574,13 @@ const FinishRow: React.FC<{ t: Transaction }> = ({ t }) => {
           <span className="mt-1 block font-mono text-[#475569]">{t.txnCode}</span>
         </button>
       </td>
-      <td className="min-w-[220px]">
+      <td className="min-w-[190px]">
         <KindSelect {...cat} />
       </td>
-      <td className="min-w-[230px]">
+      <td className="min-w-[210px]">
         <TargetCell {...cat} />
       </td>
-      <td className="w-[110px] min-w-[110px]">
+      <td className="w-[130px] min-w-[130px]">
         <ExtraCell {...cat} />
       </td>
       <td className="max-w-[260px] text-[#475569]">
@@ -743,7 +761,7 @@ export const TransactionsPage: React.FC = () => {
 
         {tab === 'incomplete' ? (
           <>
-            <Table heads={['Txn Date & ID', 'Type', 'Party / Category', 'GST / Months', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
+            <Table heads={['Txn Date & ID', 'Type', 'Party / Category', 'GST / Month', 'Bank narration / Remarks', 'Account', 'Amount>', 'Action>']} empty={!shown.length && <EmptyState title="Nothing left to complete" text="Imported bank entries that still need a category show up here." />}>
               {shown.map((t) => (
                 <FinishRow key={t.id} t={t} />
               ))}

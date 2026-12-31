@@ -75,7 +75,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
   };
   const chosen = rows.filter((r) => r.include);
   const edit = (line: number, p: Partial<Draft>) => setRows((old) => old.map((r) => (r.line === line ? { ...r, ...p } : r)));
-  const cat = (r: Draft) => ({ value: r.choice, onChange: (choice: BankChoice) => edit(r.line, { choice }), accountId: account, amount: r.amount, dir: r.type === 'Income' ? ('in' as const) : ('out' as const), name: `Line ${r.line}` });
+  const cat = (r: Draft) => ({ value: r.choice, onChange: (choice: BankChoice) => edit(r.line, { choice }), accountId: account, amount: r.amount, date: r.date, dir: r.type === 'Income' ? ('in' as const) : ('out' as const), name: `Line ${r.line}` });
   const fieldOf = (i: number) => (map ? FIELDS.find(([k]) => map[k] === i)?.[0] || '' : '');
   const setField = (i: number, k: string) =>
     setMap((m) => {
@@ -210,7 +210,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
           </div>
           <div className={`${card} overflow-hidden`}>
             <h3 className="px-4 py-3 text-[14px] font-semibold">Statement Review & Matches</h3>
-            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Type', 'Party / Category', 'GST / Months', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
+            <Table heads={['', 'Transaction Date', 'Bank Narration / Description', 'Type', 'Party / Category', 'GST / Month', 'UTR / REF', 'Amount>']} empty={!rows.length && <p className="p-8 text-center text-[13px] text-[#64748b]">No usable rows. Go back and check the columns.</p>}>
               {rows.map((r) => (
                 <tr key={r.line} className={`[&>td]:px-4 [&>td]:py-2.5 ${r.include ? '' : 'text-[#94a3b8]'}`}>
                   <td>
@@ -227,7 +227,7 @@ export const ImportWizard: React.FC<{ onDone: () => void }> = ({ onDone }) => {
                   <td className="min-w-[220px]">
                     <TargetCell {...cat(r)} />
                   </td>
-                  <td className="w-[110px] min-w-[110px]">
+                  <td className="w-[130px] min-w-[130px]">
                     <ExtraCell {...cat(r)} />
                   </td>
                   <td className="font-mono">{r.utr || '—'}</td>

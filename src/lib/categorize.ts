@@ -1,9 +1,10 @@
 import { isOffered } from './features';
-import type { AppState, FolderItem, PageId, Transaction } from '../types/finance';
+import type { AppState, FolderItem, PageId, StaffPay, Transaction } from '../types/finance';
 import { cashLegs, derive } from './ledger';
 import { loanLeft } from './loanMath';
 import { drawRefusal } from './partners';
-import { claimsOf } from './staff';
+import { claimsOf, facilitiesOf, isStaff, loansOf } from './staff';
+import type { SubChoice } from './subfolders';
 import { netOfPay } from './staffPay';
 import type { PartyKind } from './parties';
 
@@ -21,6 +22,11 @@ export interface BankChoice {
   /** GST % or months, as `extra` of the kind says. With an invoice: the TDS ₹ the client kept back. */
   extra: string;
   invoiceId: string;
+  /** For an expense that is an employee's pay: which pay, and the month of a salary (the month of the entry when unset). */
+  pay?: StaffPay;
+  month?: string;
+  /** For an expense in a subfolder added by name. */
+  subId?: string;
 }
 
 interface KindInfo {
@@ -53,6 +59,38 @@ export const KINDS: Record<BankKind, KindInfo> = {
 export const KIND_LIST = Object.keys(KINDS) as BankKind[];
 export const startChoice = (kind: BankKind): BankChoice => ({ kind, party: '', target: '', extra: '', invoiceId: '' });
 export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.trim() : c.target);
+
+/** What a bank line becomes when a subfolder of an employee is chosen for it. With several open loans it takes the first one the amount fits. */
+export function choiceForSub(s: Pick<AppState, 'transactions' | 'employeeLoans' | 'facilities'>, f: FolderItem, sub: Pick<SubChoice, 'kind' | 'subId'>, amount: number): BankChoice {
+  const named = (kind: BankKind, more: Partial<BankChoice> = {}): BankChoice => ({ ...startChoice(kind), party: f.name, ...more });
+  const on = (kind: BankKind, rows: Array<{ id: string; left: number }>): BankChoice => {
+    const open = rows.filter((x) => x.left > 0);
+    return { ...startChoice(kind), target: (open.find((x) => x.left >= amount) || open[0])?.id || '' };
+  };
+  const loans = (rows: Array<Parameters<typeof loanLeft>[0]>) => rows.map((x) => ({ id: x.id, left: loanLeft(x) }));
+  switch (sub.kind) {
+    case 'salary':
+      return named('expense', { pay: 'Salary' });
+    case 'loan':
+      return named('employee-new');
+    case 'lend':
+      return named('lend-new');
+    case 'borrow':
+      return named('borrow-new');
+    case 'loan-back':
+      return on('employee-back', loans(loansOf(s, f)));
+    case 'lend-back':
+      return on('lend-back', loans(facilitiesOf(s, f, 'Lending')));
+    case 'borrow-back':
+      return on('borrow-repay', loans(facilitiesOf(s, f, 'Borrowing')));
+    case 'payback':
+      return on('employee-paid-back', claimsOf(s.transactions, f.id).map((c) => ({ id: c.t.id, left: c.left })));
+    default:
+      return named('expense', { subId: sub.subId });
+  }
+}
+/** The subfolder a choice stands for, as `kind` or the id of an added one. */
+export const subOfChoice = (c: BankChoice): string => (c.kind === 'expense' ? (c.pay ? 'salary' : c.subId || '') : { 'employee-new': 'loan', 'lend-new': 'lend', 'borrow-new': 'borrow' }[c.kind as string] || '');
 
 type Books = Pick<AppState, 'transactions' | 'folders' | 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies' | 'users' | 'roles' | 'currentUser'>;
 /** What the second box offers for a kind that points at an existing record of the account's company. `name` is what to look for in a narration; `keep` is the record already chosen. */
@@ -103,7 +141,7 @@ export function partyIn(narration: string, folders: FolderItem[]): string {
 }
 
 /** A first guess from the narration. It is only shown, never booked by itself unless the other box could be filled too. */
-export function suggest(s: Books & Pick<AppState, 'invoices'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
+export function suggest(s: Books & Pick<AppState, 'invoices' | 'tags'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
   const t = narration.toLowerCase();
   const companyId = s.accounts.find((a) => a.id === accountId)?.companyId;
   const mine = (x: { companyId: string }) => !companyId || x.companyId === companyId;
@@ -130,7 +168,11 @@ export function suggest(s: Books & Pick<AppState, 'invoices'>, narration: string
         ];
   const kind = rules.find(([yes, k]) => yes && (!KINDS[k].pick || has(k)))?.[1] || (dir === 'out' ? 'expense' : 'income');
   const c = startChoice(kind);
-  if (KINDS[kind].party) return { ...c, party: partyIn(narration, s.folders.filter(mine)) };
+  if (KINDS[kind].party) {
+    const party = partyIn(narration, s.folders.filter(mine));
+    const f = kind === 'expense' && /\b(salary|payroll|wages)\b/.test(t) ? s.folders.find((x) => mine(x) && x.name === party) : undefined;
+    return { ...c, party, ...(f && isStaff(s, f) ? { pay: 'Salary' as const } : {}) };
+  }
   const named = targetsFor(s, kind, accountId).filter((x) => x.name.length > 3 && t.includes(x.name.toLowerCase()));
   return named.length === 1 ? { ...c, target: named[0].id } : c;
 }

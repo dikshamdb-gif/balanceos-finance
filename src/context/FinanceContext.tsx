@@ -458,6 +458,11 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   if (c.kind === 'income' || c.kind === 'expense') {
     const inv = c.kind === 'income' ? s.invoices.find((i) => i.id === c.invoiceId) : undefined;
     const [base, folderId] = withFolder(s, party, inv?.companyId || l.companyId, c.kind === 'income' ? 'client' : 'vendor');
+    const person = c.kind === 'expense' && (c.pay || c.subId) ? findFolder(base.folders, party, l.companyId) : undefined;
+    if (c.pay && !person) return 'Choose the employee';
+    if (c.pay)
+      return { base, patch: { type: 'Expense', party: person!.name, folderId: person!.id, staffPay: c.pay, staffMonth: c.pay === 'Salary' ? c.month || l.date.slice(0, 7) : undefined, gstInclusive: false, gstRate: 0, gstAmount: 0 } };
+    if (c.subId && !person?.subs?.some((x) => x.id === c.subId)) return 'Choose the subfolder';
     if (!inv && extra > 100) return 'GST can not be above 100%';
     const usd = inv?.currency === 'USD';
     const tds = inv && !usd ? cleanAmount(extra) : 0;
@@ -466,6 +471,7 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
       type: c.kind === 'income' ? ('Income' as const) : ('Expense' as const),
       party,
       folderId,
+      subId: c.subId,
       gstInclusive: rate > 0,
       gstRate: rate,
       gstAmount: gstInside(l.amount + tds, rate),
@@ -1076,6 +1082,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return change(PAGE_PERMISSION[kind.page], (s) => {
       const t = s.transactions.find((x) => x.id === id);
       if (!t) return 'That entry no longer exists';
+      if (choice.pay && !can('employeeLoans')) return 'Your role can not record employee pay';
       const out = applyCategory(s, { ...t, utr: t.utr || '' }, choice);
       if (typeof out === 'string') return out;
       const mirror = kind.pick === 'account' || kind.pick === 'other-company' ? mirrorOf(s, choice.target, kind.dir, t.amount, t.date, id) : undefined;
@@ -1105,6 +1112,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const t = s.transactions.find((x) => x.id === id);
       if (!t) return 'That entry no longer exists';
       if (!can(PAGE_PERMISSION[kind.page])) return `Your role can not record ${kind.label}`;
+      if (choice.pay && !can('employeeLoans')) return 'Your role can not record employee pay';
       if (!isDate(p.date)) return 'Enter a date';
       const amount = cleanAmount(p.amount);
       if (!(amount > 0)) return 'Enter an amount above zero';
@@ -1132,7 +1140,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         attachmentName: p.attachmentName,
         attachmentId: p.attachmentId,
         ...out.patch,
-        ...(kind.extra === 'gst' && !choice.invoiceId ? { tdsAmount: tds || undefined, gstAmount: gstInside(amount + tds, p.gstRate) } : {}),
+        ...(kind.extra === 'gst' && !choice.invoiceId && !choice.pay ? { tdsAmount: tds || undefined, gstAmount: gstInside(amount + tds, p.gstRate) } : {}),
         mirror,
         updatedBy: s.currentUser.name,
       };
@@ -1254,6 +1262,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!rows.length) return 'Select at least one row to import';
       const denied = rows.find((r) => isReady(r.choice) && !can(PAGE_PERMISSION[KINDS[r.choice.kind].page]));
       if (denied) return `Your role can not record ${KINDS[denied.choice.kind].label}`;
+      if (rows.some((r) => r.choice.pay) && !can('employeeLoans')) return 'Your role can not record employee pay';
       let next = s;
       // Oldest first so codes follow the calendar, and a loan is settled in the order it was paid.
       for (const r of [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.line - b.line)) {

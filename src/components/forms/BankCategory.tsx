@@ -1,8 +1,10 @@
 import React from 'react';
 import { invoiceDue, PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
-import { KIND_LIST, KINDS, startChoice, suggest, targetsFor, type BankChoice, type BankKind } from '../../lib/categorize';
-import type { AppState } from '../../types/finance';
-import { same } from '../../lib/parties';
+import { choiceForSub, KIND_LIST, KINDS, startChoice, subOfChoice, suggest, targetsFor, type BankChoice, type BankKind } from '../../lib/categorize';
+import type { AppState, FolderItem, StaffPay } from '../../types/finance';
+import { findFolder, same } from '../../lib/parties';
+import { subChoices, type SubChoice } from '../../lib/subfolders';
+import { PayForOptions } from './StaffDialog';
 import { formatMoney } from '../../utils/format';
 import { inputCls } from '../ui/Kit';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
@@ -21,14 +23,28 @@ interface Props {
   /** Books to choose from, when they differ from the saved ones. */
   books?: AppState;
   className?: string;
+  /** Day of the entry: the month a salary is for, until another is chosen. */
+  date?: string;
 }
+
+type Can = ReturnType<typeof useFinance>['can'];
+/** The subfolders a bank line can go to. What an employee paid themselves never came from our bank. */
+const bankSubs = (s: AppState, f: FolderItem, dir: 'in' | 'out', can: Can): SubChoice[] => subChoices(s, f, dir, can).filter((x) => x.kind !== 'claim');
 
 /** Adds the name first when it has no folder yet. Null means the person cancelled. */
 export const useSettleParty = () => {
   const { ensure } = useParties();
+  const { state, can, pushToast } = useFinance();
   return async (c: BankChoice, companyId: string): Promise<BankChoice | null> => {
     const { party, page } = KINDS[c.kind];
     if (!party || !c.party.trim()) return c;
+    // An employee's own name does not say what the money was for.
+    const person = c.kind === 'expense' && !c.pay && !c.subId ? findFolder(state.folders, c.party, companyId) : undefined;
+    const subs = person ? bankSubs(state, person, 'out', can) : [];
+    if (person && subs.length) {
+      pushToast(`Choose a subfolder for ${person.name}, for example ${subs[0].label}`, 'error');
+      return null;
+    }
     const known = await ensure(c.party, party, companyId, PAGE_PERMISSION[page]);
     return known ? { ...c, party: known } : null;
   };
@@ -94,16 +110,40 @@ const NONE: Partial<Record<BankKind, string>> = {
 };
 
 /** Who or what the money belongs to: a name, or the loan, account or partner it settles. */
-export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, companyId, name, books, className = cell }) => {
-  const saved = useFinance().state;
+export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, companyId, amount, name, books, className = cell }) => {
+  const { state: saved, can } = useFinance();
   const state = books || saved;
   const k = KINDS[value.kind];
   const company = companyId || state.accounts.find((a) => a.id === accountId)?.companyId || '';
   if (k.party) {
     const open = value.kind === 'income' && value.party.trim() ? state.invoices.filter((i) => i.status !== 'Paid' && (i.companyId === company || i.id === value.invoiceId) && same(i.client, value.party)) : [];
+    const person = findFolder(state.folders, value.party, company);
+    const subs = person ? bankSubs(state, person, k.dir, can) : [];
+    const at = subOfChoice(value);
+    const pick = (f: FolderItem, sub: SubChoice) => onChange(choiceForSub(state, f, sub, amount));
+    const plain = value.kind === 'expense' || value.kind === 'income';
     return (
       <div className="space-y-1.5">
-        <PartyPicker compact kind={k.party} companyId={company} area={PAGE_PERMISSION[k.page]} placeholder={k.party === 'employee' ? 'Select Employee' : 'Select Vendor / Party'} aria-label={`${name} party`} value={value.party} onChange={(party) => onChange({ ...value, party, ...(same(party, value.party) ? {} : { invoiceId: '', extra: value.invoiceId ? '' : value.extra }) })} className={className} />
+        <PartyPicker compact bank dir={k.dir} onSub={plain ? pick : undefined} kind={k.party} companyId={company} area={PAGE_PERMISSION[k.page]} placeholder={k.party === 'employee' ? 'Select Employee' : 'Select Vendor / Party'} aria-label={`${name} party`} value={value.party} onChange={(party) => onChange({ ...value, party, ...(same(party, value.party) ? {} : { pay: undefined, month: undefined, subId: undefined, invoiceId: '', extra: value.invoiceId ? '' : value.extra }) })} className={className} />
+        {person && subs.length > 0 && (
+          <select
+            aria-label={`${name} subfolder`}
+            value={at}
+            onChange={(e) => {
+              const sub = subs.find((x) => (x.subId || x.kind) === e.target.value);
+              if (sub) pick(person, sub);
+              else onChange({ ...startChoice(k.dir === 'out' ? 'expense' : 'income'), party: person.name });
+            }}
+            className={`${className} ${at || value.kind === 'income' ? '' : '!border-[#f59e0b]'}`}
+          >
+            <option value="">{value.kind === 'income' ? 'No subfolder' : 'Select Subfolder'}</option>
+            {subs.map((x) => (
+              <option key={x.subId || x.kind} value={x.subId || x.kind}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        )}
         {open.length > 0 && (
           <select aria-label={`${name} invoice`} value={value.invoiceId} onChange={(e) => onChange({ ...value, invoiceId: e.target.value, extra: '' })} className={className}>
             <option value="">No invoice ({open.length} open)</option>
@@ -127,7 +167,7 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, compan
       onChange={(e) => {
         onChange({ ...value, target: e.target.value });
       }}
-      className={`${className} disabled:bg-[#f8fafc] disabled:text-[#64748b]`}
+      className={`${className} truncate !pr-8 disabled:bg-[#f8fafc] disabled:text-[#64748b]`}
     >
       <option value="">{list.length ? prompt : NONE[value.kind] || 'Add another account first'}</option>
       {list.map((x) => (
@@ -139,8 +179,25 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, compan
   );
 };
 
-export const ExtraCell: React.FC<Props> = ({ value, onChange, name, className = cell }) => {
+export const ExtraCell: React.FC<Props> = ({ value, onChange, name, date, className = cell }) => {
   const { state } = useFinance();
+  if (value.pay) {
+    const now = value.pay === 'Salary' ? value.month || (date || '').slice(0, 7) : value.pay;
+    return (
+      <select
+        aria-label={`${name} salary for`}
+        title="Salary for"
+        value={now}
+        onChange={(e) => {
+          const month = /^\d/.test(e.target.value);
+          onChange({ ...value, pay: month ? 'Salary' : (e.target.value as StaffPay), month: month ? e.target.value : undefined });
+        }}
+        className={className}
+      >
+        <PayForOptions keep={now} />
+      </select>
+    );
+  }
   const inv = state.invoices.find((i) => i.id === value.invoiceId);
   const extra = inv ? (inv.currency === 'USD' ? undefined : 'tds') : KINDS[value.kind].extra;
   if (!extra) return <span className="text-[#94a3b8]">—</span>;

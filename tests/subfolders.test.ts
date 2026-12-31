@@ -18,7 +18,7 @@ const all = () => true;
 describe('subfolders of an employee', () => {
   it('are offered in the name search, with what is still open', () => {
     const out = subChoices(T, travel, 'out', all);
-    expect(out.map((c) => c.label)).toEqual(['Salary', 'Bonus', 'Compensation', 'Employee Loan', 'Reimbursement', 'Pay Reimbursement', 'Travel']);
+    expect(out.map((c) => c.label)).toEqual(['Salary', 'Employee Loan', 'Reimbursement', 'Pay Reimbursement', 'Travel']);
     expect(out.find((c) => c.kind === 'payback')?.open).toBe(2400);
     expect(subChoices(T, travel, 'in', all).map((c) => c.label)).toEqual(['Loan Returned', 'Borrow']);
     expect(subChoices(T, travel, 'out', (k) => k === 'transactions').map((c) => c.kind)).toEqual(['claim', 'payback', 'own']);

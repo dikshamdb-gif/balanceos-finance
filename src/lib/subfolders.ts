@@ -16,9 +16,9 @@ export const USUAL: Array<{ id: Usual; name: string }> = [
   { id: 'borrow', name: 'Borrow' },
   { id: 'claim', name: 'Reimbursement' },
 ];
-export type EntryKind = 'salary' | 'bonus' | 'compensation' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'lend' | 'lend-back' | 'borrow' | 'borrow-back' | 'own';
+export type EntryKind = 'salary' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'lend' | 'lend-back' | 'borrow' | 'borrow-back' | 'own';
 export type Need = 'employeeLoans' | 'transactions' | 'borrowLend';
-export const NEEDS: Record<EntryKind, Need> = { salary: 'employeeLoans', bonus: 'employeeLoans', compensation: 'employeeLoans', loan: 'employeeLoans', 'loan-back': 'employeeLoans', claim: 'transactions', payback: 'transactions', own: 'transactions', lend: 'borrowLend', 'lend-back': 'borrowLend', borrow: 'borrowLend', 'borrow-back': 'borrowLend' };
+export const NEEDS: Record<EntryKind, Need> = { salary: 'employeeLoans', loan: 'employeeLoans', 'loan-back': 'employeeLoans', claim: 'transactions', payback: 'transactions', own: 'transactions', lend: 'borrowLend', 'lend-back': 'borrowLend', borrow: 'borrowLend', 'borrow-back': 'borrowLend' };
 
 /** One line in a name search: "Rohan – Salary". */
 export interface SubChoice {
@@ -55,8 +55,6 @@ export function subChoices(s: Books, f: FolderItem, dir: 'in' | 'out' | 'any', c
   const out = round2(facilitiesOf(s, f, 'Lending').reduce((n, x) => n + loanLeft(x), 0));
   const rows: Array<SubChoice & { dir: 'in' | 'out'; off?: boolean }> = [
     { kind: 'salary', label: 'Salary', dir: 'out' },
-    { kind: 'bonus', label: 'Bonus', dir: 'out' },
-    { kind: 'compensation', label: 'Compensation', dir: 'out' },
     { kind: 'loan', label: 'Employee Loan', dir: 'out' },
     { kind: 'loan-back', label: 'Loan Returned', open: lent, dir: 'in', off: !lent },
     { kind: 'lend', label: 'Lend', dir: 'out', off: s.loanPolicy.employeeLoanOnly },

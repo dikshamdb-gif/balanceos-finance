@@ -41,6 +41,7 @@ When a module is called final, hand over its screens in a form Figma can import 
 - Add Entry opens one popup; its fields follow the Entry Type. In a new transaction, typing the employee's name lists "Rohan – Salary" and so on and opens the same popup.
 - A reimbursement, loan or borrowing stays open until it is fully paid back.
 - Employee Loan and Lend are separate tabs with separate records. Settings, Loan Policy has a switch: on (the default), an employee can only get an Employee Loan and choosing one while lending shows an alert; off, both are allowed.
+- The same subfolders are offered in bank import, in Incomplete and in Edit. Bonus and compensation are not subfolders: they are chosen under "Salary For" and kept in Salary.
 - Not included: PF, ESI, salary TDS, payslips.
 
 ## 2. Reimbursement (paid by employee)

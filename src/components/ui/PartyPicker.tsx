@@ -34,10 +34,12 @@ interface Props extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value
   /** Offers an employee's subfolders ('Rohan – Salary') for money going out or coming in. */
   dir?: 'in' | 'out';
   onSub?: (folder: FolderItem, choice: SubChoice) => void;
+  /** Leaves out what an employee paid themselves: a bank line is never that. */
+  bank?: boolean;
 }
 
 /** A name box that lists only names with a folder, and adds a new one without leaving the screen. */
-export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange, area, compact, dir = 'out', onSub, readOnly, onKeyDown, ...rest }) => {
+export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange, area, compact, dir = 'out', onSub, bank, readOnly, onKeyDown, ...rest }) => {
   const { state, can } = useFinance();
   const { add } = useParties();
   const [open, setOpen] = useState(false);
@@ -52,8 +54,9 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
   const q = typed ? value.trim().toLowerCase() : '';
   const groups = partyGroups(state, kind, companyId);
   /** An employee is one name until something is typed; then each subfolder is a line of its own. */
+  const subsOf = (f: FolderItem) => (onSub ? subChoices(state, f, dir, can).filter((x) => !bank || x.kind !== 'claim') : []);
   const spreadOut = (f: FolderItem): Option[] => {
-    const subs = q && onSub ? subChoices(state, f, dir, can) : [];
+    const subs = q ? subsOf(f) : [];
     return subs.length ? subs.filter((sub) => finds(q, f.name, sub.label)).map((sub) => ({ f, sub })) : !q || f.name.toLowerCase().includes(q) ? [{ f }] : [];
   };
   const main = groups.main.flatMap(spreadOut);
@@ -94,7 +97,9 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
 
   const show = () => {
     if (readOnly || open) return;
-    setTyped(false);
+    // An employee already in the box: their subfolders come up at once.
+    const person = Boolean(known && subsOf(known).length);
+    setTyped(person);
     setAt(-1);
     setOpen(true);
   };
@@ -104,7 +109,7 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
       return onSub?.(f, sub);
     }
     onChange(f.name);
-    if (onSub && !q && subChoices(state, f, dir, can).length) {
+    if (!q && subsOf(f).length) {
       setTyped(true);
       return setAt(0);
     }
