@@ -4,22 +4,24 @@ import { round2 } from '../../lib/ledger';
 import { loanLeft } from '../../lib/loanMath';
 import { findFolder } from '../../lib/parties';
 import { claimsOf, emisFor, isStaff, loansOf, salaryFor, salaryPaid, standing } from '../../lib/staff';
-import type { FolderItem } from '../../types/finance';
+import type { EntryKind } from '../../lib/subfolders';
+import type { FolderItem, SubFolder } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel, shiftMonth, todayISO } from '../../utils/format';
 import { AccountOptions, EmptyState, Field, FormFoot, Section, Table, card, linkBtn } from '../ui/Kit';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { ExpenseForm } from './EntryForms';
-import { BalancePreview, CompanyOptions, EmployeeLoanForm, FacilityForm, RecoveryForm, useAccountFor, useStartCompany, type FormProps } from './Forms';
+import { BalancePreview, CompanyOptions, EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, useAccountFor, useStartCompany, type FormProps } from './Forms';
 
-export type StaffKind = 'salary' | 'extra' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'borrow' | 'raise';
-const KIND: Array<{ id: StaffKind; label: string; note: string; needs: PermissionKey }> = [
+export type StaffKind = EntryKind | 'raise';
+const KIND: Array<{ id: Exclude<StaffKind, 'own'>; label: string; note: string; needs: PermissionKey }> = [
   { id: 'salary', label: 'Salary', note: 'Monthly pay, EMI cut by itself', needs: 'employeeLoans' },
-  { id: 'extra', label: 'Bonus or Extra', note: 'Bonus or compensation', needs: 'employeeLoans' },
-  { id: 'claim', label: 'They Paid for Us', note: 'Bought with their own money', needs: 'transactions' },
-  { id: 'payback', label: 'Pay Them Back', note: 'For what they bought', needs: 'transactions' },
-  { id: 'loan', label: 'Loan Given', note: 'They will return it', needs: 'employeeLoans' },
+  { id: 'extra', label: 'Bonus & Extra', note: 'Bonus or compensation', needs: 'employeeLoans' },
+  { id: 'claim', label: 'Reimbursement', note: 'They bought it for us', needs: 'transactions' },
+  { id: 'payback', label: 'Pay Reimbursement', note: 'Closes an open one', needs: 'transactions' },
+  { id: 'loan', label: 'Loan', note: 'They will return it', needs: 'employeeLoans' },
   { id: 'loan-back', label: 'Loan Returned', note: 'Paid to us directly', needs: 'employeeLoans' },
-  { id: 'borrow', label: 'Borrowed From Them', note: 'We will return it', needs: 'borrowLend' },
+  { id: 'borrow', label: 'Borrow', note: 'We will return it', needs: 'borrowLend' },
+  { id: 'borrow-back', label: 'Return Borrowed', note: 'We pay it back', needs: 'borrowLend' },
   { id: 'raise', label: 'Salary Change', note: 'Appraisal, no payment', needs: 'employeeLoans' },
 ];
 const num = (s: string) => Number(s) || 0;
@@ -263,7 +265,8 @@ export const SalaryForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
 
 /* ---------- Bonus, compensation ---------- */
 
-const ExtraForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
+/** With `sub` it is an ordinary expense in that sub-folder. */
+const ExtraForm: React.FC<Mine & { sub?: SubFolder }> = ({ onDone, onCancel, tabs, who, sub }) => {
   const { addStaffPay } = useFinance();
   const { ensure } = useParties();
   const { state } = useFinance();
@@ -277,19 +280,25 @@ const ExtraForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
       onSubmit={async (e) => {
         e.preventDefault();
         if (!folder) return void (await ensure(w.name, 'employee', w.company));
-        if (addStaffPay({ folderId: folder.id, pay: f.pay, amount: num(f.amount), accountId: w.account, date: f.date, utr: f.utr, remarks: f.remarks })) onDone();
+        if (addStaffPay({ folderId: folder.id, ...(sub ? { subId: sub.id } : { pay: f.pay }), amount: num(f.amount), accountId: w.account, date: f.date, utr: f.utr, remarks: f.remarks })) onDone();
       }}
     >
       <Section>
         {tabs}
         <div className="grid gap-4 sm:grid-cols-2">
           {fields}
-          <Field label="Type">
-            <select value={f.pay} onChange={(e) => set({ pay: e.target.value as typeof f.pay })}>
-              <option>Bonus</option>
-              <option>Compensation</option>
-            </select>
-          </Field>
+          {sub ? (
+            <Field label="Sub-folder">
+              <input readOnly value={sub.name} className="!bg-[#f8fafc]" />
+            </Field>
+          ) : (
+            <Field label="Type">
+              <select value={f.pay} onChange={(e) => set({ pay: e.target.value as typeof f.pay })}>
+                <option>Bonus</option>
+                <option>Compensation</option>
+              </select>
+            </Field>
+          )}
           <Field label="Amount (₹) *">
             <input type="number" min="0.01" step="0.01" required placeholder="0.00" value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
           </Field>
@@ -301,7 +310,7 @@ const ExtraForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
             <input placeholder="Enter UTR" value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
           </Field>
           <Field label="Reason" className="sm:col-span-2">
-            <textarea rows={2} placeholder="For example: Diwali bonus" value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
+            <textarea rows={2} placeholder={sub ? 'Remarks here...' : 'For example: Diwali bonus'} value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
           </Field>
         </div>
       </Section>
@@ -424,10 +433,19 @@ const RaiseForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
 
 /* ---------- One place for everything about an employee ---------- */
 
-export const StaffEntry: React.FC<FormProps & { kind?: StaffKind; who?: FolderItem }> = ({ kind, who, tabs, onDone, onCancel }) => {
-  const { can } = useFinance();
-  const offered = KIND.filter((k) => can(k.needs));
-  const [on, setOn] = useState<StaffKind>(offered.some((k) => k.id === kind) ? kind! : offered[0]?.id || 'claim');
+export const StaffEntry: React.FC<FormProps & { kind?: StaffKind; who?: FolderItem; subId?: string }> = ({ kind, who, subId, tabs, onDone, onCancel }) => {
+  const { state, can } = useFinance();
+  const now = who && standing(state, who);
+  const lent = who && loansOf(state, who).some((l) => l.status === 'Active');
+  // Paying back is a choice only while there is something to pay back.
+  const nothing = (id: StaffKind) => Boolean(now && ((id === 'payback' && !now.claims) || (id === 'borrow-back' && !now.borrowed) || (id === 'loan-back' && !lent)));
+  const offered: Array<{ id: string; label: string; note: string }> = [
+    ...KIND.filter((k) => can(k.needs) && (k.id === kind || !nothing(k.id))),
+    ...(can('transactions') ? who?.subs || [] : []).map((x) => ({ id: x.id, label: x.name, note: 'Expense in this sub-folder' })),
+  ];
+  const wanted = kind === 'own' ? subId : kind;
+  const [on, setOn] = useState<string>(offered.some((k) => k.id === wanted) ? wanted! : offered[0]?.id || 'claim');
+  const sub = who?.subs?.find((x) => x.id === on);
   const [existing, setExisting] = useState(false);
   const top = (
     <>
@@ -445,6 +463,8 @@ export const StaffEntry: React.FC<FormProps & { kind?: StaffKind; who?: FolderIt
   );
   const props = { tabs: top, who, onDone, onCancel };
   const start = who && { name: who.name, companyId: who.companyId };
+  if (sub) return <ExtraForm key={sub.id} {...props} sub={sub} />;
+  if (on === 'borrow-back') return <FacilityEventForm nature="Borrowing" tabs={top} onDone={onDone} onCancel={onCancel} start={start} />;
   if (on === 'salary') return <SalaryForm {...props} />;
   if (on === 'extra') return <ExtraForm {...props} />;
   if (on === 'payback') return <PayBackForm {...props} />;

@@ -37,7 +37,10 @@ When a module is called final, hand over its screens in a form Figma can import 
 - Salary with EMI: salary 50,000 and EMI 10,000 means the bank pays 40,000, the expense is 50,000 and the loan falls by 10,000.
 - Existing loans appear under Loan. Other old entries stay under All until sorted. No balance changes.
 - Folder totals match Dashboard and Banking.
-- Not included: PF, ESI, salary TDS, payslips, custom sub-accounts.
+- Sub-folders: Salary, Bonus & Extra, Loan, Borrow and Reimbursement are there from the start. Others (for example Travel) can be added by name and count as a normal expense.
+- In a new entry, typing the employee's name lists "Rohan – Salary", "Rohan – Loan" and so on. Choosing one opens its form and files the entry there.
+- A reimbursement, loan or borrowing stays open until it is fully paid back.
+- Not included: PF, ESI, salary TDS, payslips.
 
 ## 2. Reimbursement (paid by employee)
 - An employee buys something for the company with their own money and is paid back later.

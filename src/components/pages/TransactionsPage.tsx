@@ -4,6 +4,7 @@ import { isOffered } from '../../lib/features';
 import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
+import { finds, placeName, subOf } from '../../lib/subfolders';
 import { dueWithout, invoicesFor, likelyTds, noteFor } from '../../lib/receipts';
 import { findFolder, same } from '../../lib/parties';
 import { claimLeft, isStaff, STAFF_PAY } from '../../lib/staff';
@@ -103,7 +104,7 @@ const NewEntry: React.FC<{ mode: EntryFormMode; about: string[]; onMode: (m: Ent
       {mode === 'income' && <IncomeForm {...props} />}
       {mode === 'transfer' && <TransferForm {...props} />}
       {mode === 'withdraw' && <WithdrawForm {...props} />}
-      {mode === 'employee' && <StaffEntry key={about.join()} {...props} kind={about[0] as StaffKind} who={who} />}
+      {mode === 'employee' && <StaffEntry key={about.join()} {...props} kind={about[0] as StaffKind} who={who} subId={about[2]} />}
       {nature && (fresh ? <FacilityForm key={nature} nature={nature} {...props} swap={kinds} /> : <FacilityEventForm key={nature} nature={nature} {...props} swap={kinds} />)}
     </div>
   );
@@ -133,7 +134,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const two = !moved && (t.type === 'Transfer' || t.type === 'Inter-Company');
   const [f, setF] = useState({ date: t.date, party: t.party, account: t.accountId, to: t.toAccountId || '', amount: String(t.amount), gst: String((t.gstInclusive && t.gstRate) || ''), tds: String(t.tdsAmount || ''), utr: t.utr || '', remarks: t.remarks });
   const [file, setFile] = useState<Attachment | null>(t.attachmentName ? { name: t.attachmentName, id: t.attachmentId } : null);
-  const [pay, setPay] = useState({ kind: (t.staffPay || '') as StaffPay | '', month: t.staffMonth || t.date.slice(0, 7) });
+  const [pay, setPay] = useState({ kind: (t.staffPay || '') as StaffPay | '', sub: t.subId || '', month: t.staffMonth || t.date.slice(0, 7) });
   const buyer = state.folders.find((x) => x.id === t.paidById);
   const folder = findFolder(state.folders, f.party, t.companyId);
   // An older payment to an employee is sorted here: salary, bonus or neither.
@@ -184,7 +185,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         }
         const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor', t.companyId) : f.party;
         if (!party) return;
-        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined, invoiceId: t.type === 'Income' ? link : undefined, ...(staff ? { staffPay: pay.kind, staffMonth: pay.month } : {}) })) onDone();
+        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined, invoiceId: t.type === 'Income' ? link : undefined, ...(staff ? { staffPay: pay.kind, staffMonth: pay.month, subId: pay.sub } : {}) })) onDone();
       }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
@@ -242,11 +243,22 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           </Field>
         )}
         {staff && (
-          <Field label="What Was It For?">
-            <select value={pay.kind} onChange={(e) => setPay({ ...pay, kind: e.target.value as StaffPay | '' })}>
+          <Field label="Sub-folder">
+            <select
+              value={folder?.subs?.some((x) => x.id === pay.sub) ? pay.sub : pay.kind}
+              onChange={(e) => {
+                const own = folder?.subs?.some((x) => x.id === e.target.value);
+                setPay({ ...pay, kind: own ? '' : (e.target.value as StaffPay | ''), sub: own ? e.target.value : '' });
+              }}
+            >
               <option value="">Not sorted</option>
               {STAFF_PAY.map((x) => (
                 <option key={x}>{x}</option>
+              ))}
+              {folder?.subs?.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
               ))}
             </select>
           </Field>
@@ -373,7 +385,7 @@ const Detail: React.FC<{ t: Transaction; onEdit: () => void; onDelete: () => voi
     ...(t.transferMode ? ([['Transfer Mode', t.transferMode]] as Array<[string, string]>) : []),
     ...(t.channel ? ([['Recovery Channel', t.channel]] as Array<[string, string]>) : []),
     ['UTR / Bank Ref', t.utr],
-    ...(folder ? ([['Folder', <RefLink key="f" open={() => onOpenRecord('folders', folder.id)}>{folder.name}</RefLink>]] as Array<[string, React.ReactNode]>) : []),
+    ...(folder ? ([['Folder', <RefLink key="f" open={() => onOpenRecord('folders', folder.id)}>{[folder.name, !t.claimId && placeName(state, t)].filter(Boolean).join(' – ')}</RefLink>]] as Array<[string, React.ReactNode]>) : []),
     ...(loan ? ([['Remaining Balance', formatINR(loanLeft(loan))]] as Array<[string, string]>) : []),
     ...(fac
       ? ([
@@ -619,7 +631,7 @@ export const TransactionsPage: React.FC = () => {
       (account === 'all' || t.accountId === account || t.toAccountId === account) &&
       (tab === 'incomplete' ? by === 'all' || t.updatedBy === by : type === 'all' || t.type === type) &&
       (party === 'all' || t.party === party) &&
-      (!q || `${t.party} ${t.remarks} ${t.txnCode} ${t.utr || ''} ${t.amount}`.toLowerCase().includes(q))
+      (!q || `${t.party} ${t.remarks} ${t.txnCode} ${t.utr || ''} ${t.amount}`.toLowerCase().includes(q) || finds(q, t.paidById ? buyerOf(t) : t.party, placeName(state, t)))
   );
   const key = [tab, account, type, party, by, period, search, co].join('|');
   useEffect(() => setPicked([]), [key]);
@@ -754,7 +766,7 @@ export const TransactionsPage: React.FC = () => {
                         {t.type === 'Transfer' ? 'Internal Transfer' : t.party || 'Not categorized'}
                       </button>
                     }
-                    b={t.type === 'Transfer' ? t.party : t.facilityId || t.loanId ? linkedRecord(state, t)?.code : t.invoiceId ? `${state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo}${t.tdsAmount ? ` • TDS ${formatINR(t.tdsAmount)}` : ''}` : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : undefined}
+                    b={t.type === 'Transfer' ? t.party : t.facilityId || t.loanId ? linkedRecord(state, t)?.code : t.invoiceId ? `${state.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo}${t.tdsAmount ? ` • TDS ${formatINR(t.tdsAmount)}` : ''}` : t.gstAmount ? `GST ${formatINR(t.gstAmount)}` : subOf(state.folders, t)?.name}
                   />
                 </td>
                 <td className="max-w-[260px]">

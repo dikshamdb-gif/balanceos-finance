@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, gstInside, round2 } from '../../lib/ledger';
-import { same } from '../../lib/parties';
+import { findFolder, same } from '../../lib/parties';
+import { subChoices, type SubChoice } from '../../lib/subfolders';
+import type { FolderItem } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMoney, todayISO } from '../../utils/format';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, OverInvoice, Section, linkBtn, type Attachment } from '../ui/Kit';
@@ -51,13 +53,19 @@ interface Row {
   remarks: string;
   file: Attachment | null;
 }
+/** Leaves for the employee's own form once the half-typed name is out of the draft. */
+const useOpenSub = () => {
+  const { goTo } = useFinance();
+  return (f: FolderItem, c: SubChoice) => window.setTimeout(() => goTo('transactions', { kind: 'new', id: ['employee', c.kind, f.id, c.subId].filter(Boolean).join(':') }));
+};
 const newRow = (date = todayISO()): Row => ({ key: Math.random(), date, party: '', amount: '', gst: '', remarks: '', file: null });
 const blank = (r: Row) => !r.party.trim() && !r.amount && !r.remarks.trim() && !r.file;
 const slashDate = (d: string) => d.split('-').reverse().join('/');
 
 /** `paidBy` opens it for something an employee bought with their own money. */
 export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; companyId: string } }> = ({ onDone, onCancel, tabs, paidBy }) => {
-  const { addExpenses, pushToast } = useFinance();
+  const { state, can, addExpenses, pushToast } = useFinance();
+  const openSub = useOpenSub();
   const { ensure } = useParties();
   const startCompany = useStartCompany();
   const startAccount = useStartAccount();
@@ -112,6 +120,9 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
         const used = rows.filter((r) => !blank(r));
         const bad = used.map((r) => problem(r, rows.indexOf(r))).find(Boolean);
         if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
+        // An employee's own name does not say what the money was for.
+        const person = d.own ? undefined : used.map((r) => findFolder(state.folders, r.party, d.company)).find((x) => x && subChoices(state, x, 'out', can).length);
+        if (person) return pushToast(`Choose a sub-folder for ${person.name}, for example ${person.name} – ${subChoices(state, person, 'out', can)[0].label}`, 'error');
         const employee = d.own ? await ensure(d.employee || '', 'employee', d.company) : '';
         if (d.own && !employee) return d.employee?.trim() ? undefined : pushToast('Choose the employee who paid', 'error');
         const names: string[] = [];
@@ -208,7 +219,7 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
                           <input type="date" aria-label={`Row ${n} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
                         </td>
                         <td>
-                          <PartyPicker compact kind="vendor" companyId={d.company} data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} className={cell} />
+                          <PartyPicker compact kind="vendor" companyId={d.company} data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} onSub={d.own ? undefined : (f, c) => (edit(r.key, { party: '' }), openSub(f, c))} className={cell} />
                         </td>
                         <td>
                           <input type="number" min="0" step="0.01" placeholder="Enter..." aria-label={`Row ${n} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={`${cell} no-spin text-right`} />
@@ -284,6 +295,7 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
 
 export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const { state, addIncome } = useFinance();
+  const openSub = useOpenSub();
   const { ensure } = useParties();
   const company = useStartCompany();
   const account = useStartAccount();
@@ -344,6 +356,8 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
               required
               placeholder="Select or add a client"
               value={f.client}
+              dir="in"
+              onSub={(folder, c) => (set({ client: '' }), openSub(folder, c))}
               // An invoice of another client can not stay linked, nor the amounts it filled in.
               onChange={(client) => set({ client, ...(inv && !same(inv.client, client) ? { invoice: '', amount: '', tds: '', currency: 'INR' as const } : {}) })}
             />
