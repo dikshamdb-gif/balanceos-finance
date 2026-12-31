@@ -5,13 +5,16 @@ import { loanInterest, loanLeft, loanPaid } from '../../lib/loanMath';
 import { PAGE_PERMISSION, useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import { dueWithout, invoicesFor, likelyTds, noteFor } from '../../lib/receipts';
-import { same } from '../../lib/parties';
+import { findFolder, same } from '../../lib/parties';
+import { claimLeft, isStaff, STAFF_PAY } from '../../lib/staff';
+import { netOfPay } from '../../lib/staffPay';
 import { bankAfterTds, inPeriod, round2 } from '../../lib/ledger';
 import { dependentsOf, detach, kindOf, KINDS, startChoice, type BankChoice, type BankKind } from '../../lib/categorize';
-import type { AppState, BorrowLendNature, Invoice, RecordPage, Transaction, TransactionType } from '../../types/finance';
+import type { AppState, BorrowLendNature, Invoice, RecordPage, StaffPay, Transaction, TransactionType } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMoney, formatMonthLabel, formatUSD } from '../../utils/format';
 import { ExpenseForm, IncomeForm } from '../forms/EntryForms';
-import { EmployeeLoanForm, FacilityEventForm, FacilityForm, RecoveryForm, TransferForm, WithdrawForm } from '../forms/Forms';
+import { FacilityEventForm, FacilityForm, TransferForm, WithdrawForm } from '../forms/Forms';
+import { MonthOptions, StaffEntry, type StaffKind } from '../forms/StaffForms';
 import { ExtraCell, KindOptions, KindSelect, TargetCell, useSettleParty, useSuggest } from '../forms/BankCategory';
 import { ImportWizard } from '../forms/ImportWizard';
 import { Badge, toneForStatus, toneForTxnType } from '../ui/Badge';
@@ -20,17 +23,17 @@ import { AccountOptions, AttachmentField, AttachmentView, Back, EmptyState, Fact
 import { Modal } from '../ui/Modal';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 
-export type EntryFormMode = 'expense' | 'income' | 'transfer' | 'employee-loan' | 'withdraw' | 'borrow' | 'lend' | 'inter-company';
+export type EntryFormMode = 'expense' | 'income' | 'transfer' | 'employee' | 'withdraw' | 'borrow' | 'lend' | 'inter-company';
 const TABS: Array<[string, string, string]> = [
   ['income', 'Income / Receipt', 'tab-income'],
   ['expense', 'Expense / Payout', 'tab-expense'],
   ['transfer', 'Account Transfer', 'tab-transfer'],
   ['borrow', 'Borrow, lend & Inter', 'tab-borrow'],
-  ['employee-loan', 'Employee Loan', 'tab-loan'],
+  ['employee', 'Employee', 'tab-loan'],
   ['withdraw', 'Partner Withdrawal', 'tab-withdraw'],
 ];
 const NATURE: Partial<Record<EntryFormMode, BorrowLendNature>> = { borrow: 'Borrowing', lend: 'Lending', 'inter-company': 'Inter-Company' };
-const TYPES: TransactionType[] = ['Income', 'Expense', 'Transfer', 'Borrow', 'Lend', 'Inter-Company', 'Employee Loan', 'Partner Withdraw'];
+const TYPES: TransactionType[] = ['Income', 'Expense', 'Transfer', 'Borrow', 'Lend', 'Inter-Company', 'Employee Loan', 'Reimbursement', 'Partner Withdraw'];
 
 /** +1 money came in, -1 it went out, 0 it moved between own accounts. */
 const sign = (t: Transaction) => {
@@ -54,7 +57,10 @@ export const Amount: React.FC<{ t: Transaction }> = ({ t }) => {
   );
 };
 
-const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => void; onDone: () => void; onCancel: () => void }> = ({ mode, onMode, onDone, onCancel }) => {
+/** `about` is what an employee entry is for and whose folder it was opened from. */
+const NewEntry: React.FC<{ mode: EntryFormMode; about: string[]; onMode: (m: EntryFormMode) => void; onDone: () => void; onCancel: () => void }> = ({ mode, about, onMode, onDone, onCancel }) => {
+  const { state } = useFinance();
+  const who = state.folders.find((x) => x.id === about[1]);
   const [fresh, setFresh] = useState(false);
   const nature = NATURE[mode];
   const pick = (m: string) => {
@@ -66,7 +72,7 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
       <Segmented label="Transaction type" value={nature ? 'borrow' : mode} onChange={pick} options={TABS.map(([id, label, icon]) => ({ id, label, icon: <Icon name={icon} /> }))} />
     </div>
   );
-  const props = { onDone, onCancel, tabs };
+  const props = { onDone, onCancel, tabs: who ? undefined : tabs };
   const link = (label: string) => (
     <button type="button" className={linkBtn} onClick={() => setFresh(!fresh)}>
       {label}
@@ -88,12 +94,6 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
       {link(fresh ? (nature === 'Inter-Company' ? 'Record Existing' : `Record Existing ${nature}`) : nature === 'Inter-Company' ? 'New Inter Company' : `New ${nature}`)}
     </div>
   );
-  const loanHead = (
-    <div className="mb-4 flex items-center justify-between">
-      <h3 className="text-[14px] font-semibold">{fresh ? 'New Loan' : 'Employee Loan'}</h3>
-      {link(fresh ? 'Record Existing Loan' : 'Add New Loan')}
-    </div>
-  );
   return (
     <div className="flex min-h-[calc(100dvh-136px)] flex-col gap-6">
       <div>
@@ -103,14 +103,14 @@ const NewEntry: React.FC<{ mode: EntryFormMode; onMode: (m: EntryFormMode) => vo
       {mode === 'income' && <IncomeForm {...props} />}
       {mode === 'transfer' && <TransferForm {...props} />}
       {mode === 'withdraw' && <WithdrawForm {...props} />}
-      {mode === 'employee-loan' && (fresh ? <EmployeeLoanForm {...props} swap={loanHead} /> : <RecoveryForm {...props} swap={loanHead} />)}
+      {mode === 'employee' && <StaffEntry key={about.join()} {...props} kind={about[0] as StaffKind} who={who} />}
       {nature && (fresh ? <FacilityForm key={nature} nature={nature} {...props} swap={kinds} /> : <FacilityEventForm key={nature} nature={nature} {...props} swap={kinds} />)}
     </div>
   );
 };
 
 const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone }) => {
-  const { state, updateTransaction, reclassifyTransaction } = useFinance();
+  const { state, can, updateTransaction, reclassifyTransaction } = useFinance();
   const settle = useSettleParty();
   const { ensure } = useParties();
   const [link, setLink] = useState(t.invoiceId || '');
@@ -121,8 +121,8 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const due = inv ? dueWithout(inv, t) : 0;
   const was = kindOf(t);
   /** The loan or partner this entry is booked against can be corrected without changing the type. */
-  const relink = ['borrow-repay', 'lend-back', 'employee-back', 'withdraw'].includes(was);
-  const first: BankChoice = { ...startChoice(was), target: relink ? t.facilityId || t.loanId || t.partnerId || '' : '', extra: '' };
+  const relink = ['borrow-repay', 'lend-back', 'employee-back', 'employee-paid-back', 'withdraw'].includes(was);
+  const first: BankChoice = { ...startChoice(was), target: relink ? t.claimId || t.facilityId || t.loanId || t.partnerId || '' : '', extra: '' };
   const [c, setC] = useState(first);
   const moved = c.kind !== was;
   const changed = moved || c.target !== first.target || c.extra !== first.extra;
@@ -133,6 +133,11 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const two = !moved && (t.type === 'Transfer' || t.type === 'Inter-Company');
   const [f, setF] = useState({ date: t.date, party: t.party, account: t.accountId, to: t.toAccountId || '', amount: String(t.amount), gst: String((t.gstInclusive && t.gstRate) || ''), tds: String(t.tdsAmount || ''), utr: t.utr || '', remarks: t.remarks });
   const [file, setFile] = useState<Attachment | null>(t.attachmentName ? { name: t.attachmentName, id: t.attachmentId } : null);
+  const [pay, setPay] = useState({ kind: (t.staffPay || '') as StaffPay | '', month: t.staffMonth || t.date.slice(0, 7) });
+  const buyer = state.folders.find((x) => x.id === t.paidById);
+  const folder = findFolder(state.folders, f.party, t.companyId);
+  // An older payment to an employee is sorted here: salary, bonus or neither.
+  const staff = was === 'expense' && !moved && !t.paidById && can('employeeLoans') && Boolean(t.staffPay || (folder && isStaff(state, folder)));
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const choose = (id: string) => {
     const next = state.invoices.find((i) => i.id === id);
@@ -164,13 +169,13 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const company = f.account === t.accountId && !t.toAccountId ? t.companyId : state.accounts.find((a) => a.id === f.account)?.companyId || t.companyId;
   const cat = { value: c, onChange: setC, accountId: f.account, companyId: company, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
   const k = KINDS[c.kind];
-  const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
+  const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'claim' ? 'What Is Paid Back' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
   return (
     <form
       className="space-y-4"
       onSubmit={async (e) => {
         e.preventDefault();
-        const gst = Number(f.gst) || 0;
+        const gst = staff && pay.kind ? 0 : Number(f.gst) || 0;
         const fields = { date: f.date, remarks: f.remarks, accountId: f.account, amount: Number(f.amount) || 0, gstInclusive: gst > 0, gstRate: gst, tdsAmount: Number(f.tds) || 0, utr: f.utr, attachmentName: file?.name, attachmentId: file?.id };
         if (changed) {
           const choice = await settle(c, company);
@@ -179,7 +184,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         }
         const party = plain && f.party.trim() !== t.party ? await ensure(f.party, t.type === 'Income' ? 'client' : 'vendor', t.companyId) : f.party;
         if (!party) return;
-        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined, invoiceId: t.type === 'Income' ? link : undefined })) onDone();
+        if (updateTransaction(t.id, { ...fields, party, toAccountId: f.to || undefined, invoiceId: t.type === 'Income' ? link : undefined, ...(staff ? { staffPay: pay.kind, staffMonth: pay.month } : {}) })) onDone();
       }}
     >
       <div className="grid gap-4 sm:grid-cols-2">
@@ -187,7 +192,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
           <input type="date" required value={f.date} onChange={(e) => set({ date: e.target.value })} />
         </Field>
         <Field label="Type">
-          <select value={c.kind} onChange={(e) => retype(e.target.value as BankKind)}>
+          <select value={c.kind} disabled={Boolean(buyer)} onChange={(e) => retype(e.target.value as BankKind)}>
             <KindOptions dir={t.bank?.dir || KINDS[was].dir} />
           </select>
         </Field>
@@ -199,7 +204,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         ) : (
           <Field label="Vendor / Party">
             <PartyPicker
-              kind={t.type === 'Income' ? 'client' : 'vendor'}
+              kind={t.type === 'Income' ? 'client' : t.staffPay ? 'employee' : 'vendor'}
               companyId={t.companyId}
               required
               readOnly={!plain}
@@ -225,11 +230,34 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
           <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
         </Field>
-        <Field label={two ? 'From Account' : 'Account'}>
-          <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-            <AccountOptions keep={t.accountId} company={two ? 'all' : t.companyId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
-          </select>
-        </Field>
+        {buyer ? (
+          <Field label="Paid By" hint="From their own money, so no account changed">
+            <input readOnly value={buyer.name} className="!bg-[#f8fafc]" />
+          </Field>
+        ) : (
+          <Field label={two ? 'From Account' : 'Account'}>
+            <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
+              <AccountOptions keep={t.accountId} company={two ? 'all' : t.companyId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
+            </select>
+          </Field>
+        )}
+        {staff && (
+          <Field label="What Was It For?">
+            <select value={pay.kind} onChange={(e) => setPay({ ...pay, kind: e.target.value as StaffPay | '' })}>
+              <option value="">Not sorted</option>
+              {STAFF_PAY.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {staff && pay.kind === 'Salary' && (
+          <Field label="Salary For">
+            <select value={pay.month} onChange={(e) => setPay({ ...pay, month: e.target.value })}>
+              <MonthOptions from={-24} keep={pay.month} />
+            </select>
+          </Field>
+        )}
         {two && (
           <Field label="To Account">
             <select required value={f.to} onChange={(e) => set({ to: e.target.value })}>
@@ -243,16 +271,18 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             <ExtraCell {...cat} />
           </div>
         )}
-        {plain && (moved || !usd) && (
+        {plain && (moved || !usd) && !(staff && pay.kind) && (
           <>
             {!c.invoiceId && (moved || !bill) && (
               <Field label="Inclusive GST (%)">
                 <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
               </Field>
             )}
-            <Field label="TDS (₹)">
-              <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv && !moved ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, Number(f.tds) || 0, Number(e.target.value) || 0)) } : {}) })} />
-            </Field>
+            {!buyer && (
+              <Field label="TDS (₹)">
+                <input type="number" min="0" step="0.01" placeholder="0.00" value={f.tds} onChange={(e) => set({ tds: e.target.value, ...(inv && !moved ? { amount: String(bankAfterTds(due, Number(f.amount) || 0, Number(f.tds) || 0, Number(e.target.value) || 0)) } : {}) })} />
+              </Field>
+            )}
           </>
         )}
         <Field label="UTR / Bank Ref" className="sm:col-span-2">
@@ -276,8 +306,9 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
 };
 
 const deleteText = (list: Transaction[]) => {
+  if (list.length === 1 && list[0].paidById) return 'The employee is no longer owed this amount. This can not be undone.';
   const linked = list.some((t) => t.facilityAction === 'create' || t.loanAction === 'disburse');
-  return `Account balances are put back.${list.some((t) => t.invoiceId) ? ' The invoice becomes due again.' : ''}${linked ? ' The loan and all its entries go too.' : ''} This can not be undone.`;
+  return `Account balances are put back.${list.some((t) => t.invoiceId) ? ' The invoice becomes due again.' : ''}${linked ? ' The loan and all its entries go too.' : ''}${list.some((t) => t.staffPay === 'Salary' && t.payId) ? ' The EMI and anything paid back with this salary go too.' : ''} This can not be undone.`;
 };
 
 const RefLink: React.FC<{ open: () => void; children: React.ReactNode }> = ({ open, children }) => (
@@ -322,7 +353,11 @@ const Detail: React.FC<{ t: Transaction; onEdit: () => void; onDelete: () => voi
   const ref = linkedRecord(state, t);
   const gross = t.amount + (t.tdsAmount || 0);
   const plain = t.type === 'Income' || t.type === 'Expense';
-  const label = plain ? (t.type === 'Income' ? 'Income Received' : 'Expense Paid') : t.type;
+  const label = t.staffPay || (plain ? (t.type === 'Income' ? 'Income Received' : 'Expense Paid') : t.type === 'Reimbursement' ? 'Paid Back to Employee' : t.type);
+  const buyer = state.folders.find((f) => f.id === t.paidById);
+  /** Saved together as one salary payment, or an expense and the times it was paid back. */
+  const claimId = t.claimId || (t.paidById ? t.id : '');
+  const together = state.transactions.filter((x) => (t.payId && x.payId === t.payId) || (claimId && (x.id === claimId || x.claimId === claimId)));
   const facts: Array<[string, React.ReactNode]> = [
     [t.type === 'Transfer' ? 'Transfer Date' : t.loanAction === 'disburse' ? 'Disbursed On' : 'Transaction Date', formatDisplayDate(t.date)],
     ...(t.toAccountId
@@ -330,7 +365,10 @@ const Detail: React.FC<{ t: Transaction; onEdit: () => void; onDelete: () => voi
           ['From Account', account(t.accountId)],
           ['To Account', account(t.toAccountId)],
         ] as Array<[string, string]>)
+      : buyer
+      ? ([['Paid By', <RefLink key="b" open={() => onOpenRecord('folders', buyer.id)}>{buyer.name}</RefLink>], ...(t.approvedBy ? [['Approved By', t.approvedBy]] : []), ['Still to Pay Back', formatINR(claimLeft(state.transactions, t.id))]] as Array<[string, React.ReactNode]>)
       : ([[sign(t) > 0 ? 'Deposited Into' : 'Paid From', account(t.accountId)]] as Array<[string, string]>)),
+    ...(t.staffMonth && t.staffPay ? ([['Salary For', formatMonthLabel(t.staffMonth)]] as Array<[string, string]>) : []),
     ['Company', state.companies.find((c) => c.id === t.companyId)?.name],
     ...(t.transferMode ? ([['Transfer Mode', t.transferMode]] as Array<[string, string]>) : []),
     ...(t.channel ? ([['Recovery Channel', t.channel]] as Array<[string, string]>) : []),
@@ -406,6 +444,33 @@ const Detail: React.FC<{ t: Transaction; onEdit: () => void; onDelete: () => voi
           ) : (
             <p className="text-[13px] text-[#475569]">This income is not linked to an invoice.</p>
           )}
+        </Section>
+      )}
+      {together.length > 1 && (
+        <Section title={t.payId ? 'Paid Together' : 'Bought and Paid Back'}>
+          <div className="overflow-hidden rounded-[8px] border border-[#e2e8f0]">
+            <Table heads={['Txn Date', 'Transaction', 'What', 'Remarks', 'Amount>']}>
+              {together.map((x) => (
+                <tr key={x.id} className={x.id === t.id ? 'bg-[#f8fafc]' : ''}>
+                  <td className="whitespace-nowrap px-4 py-3">{formatDisplayDate(x.date)}</td>
+                  <td className="whitespace-nowrap px-4 py-3">{x.id === t.id ? x.txnCode : <RefLink open={() => goTo('transactions', { kind: 'open', id: x.id })}>{x.txnCode}</RefLink>}</td>
+                  <td className="px-4 py-3">{x.staffPay || (x.paidById ? 'Bought by employee' : x.type === 'Reimbursement' ? 'Paid back' : 'EMI kept back')}</td>
+                  <td className="px-4 py-3 text-[#475569]">{x.remarks}</td>
+                  <td className="px-4 py-3 text-right">
+                    <Amount t={x} />
+                  </td>
+                </tr>
+              ))}
+              {t.payId && (
+                <tr className="font-semibold">
+                  <td className="px-4 py-3" colSpan={4}>
+                    Left the bank
+                  </td>
+                  <td className="px-4 py-3 text-right">{formatINR(netOfPay(state.transactions, t))}</td>
+                </tr>
+              )}
+            </Table>
+          </div>
         </Section>
       )}
       <Section title={fac?.nature === 'Lending' ? 'Lending Terms & Recovery Summary' : 'Record'}>
@@ -512,7 +577,8 @@ export const TransactionsPage: React.FC = () => {
   const [picked, setPicked] = useState<string[]>([]);
   const form = here.view?.kind === 'new' ? here.view.id : null;
   const importing = form === 'import';
-  const mode = importing ? null : (form as EntryFormMode | null);
+  // 'employee:salary:<folder>' opens the employee form on one kind of entry and one person.
+  const [mode, ...about] = importing || !form ? [null] : (form.split(':') as [EntryFormMode, ...string[]]);
   const openTxn = (id: string) => goTo('transactions', { kind: 'open', id });
   const [editId, setEditId] = useState<string | null>(null);
   /** Ids that existed when a form was opened: whatever is new afterwards must be in view. */
@@ -538,6 +604,7 @@ export const TransactionsPage: React.FC = () => {
   }, [form, state.transactions, state.selectedCompanyId, setSelectedCompanyId]);
 
   const accountOf = (id?: string) => state.accounts.find((a) => a.id === id)?.displayName || '';
+  const buyerOf = (t: Transaction) => state.folders.find((x) => x.id === t.paidById)?.name || 'an employee';
   const co = state.selectedCompanyId;
   const mine = useMemo(() => {
     const own = new Set(state.accounts.filter((a) => a.companyId === co).map((a) => a.id));
@@ -586,7 +653,7 @@ export const TransactionsPage: React.FC = () => {
 
   const txn = state.transactions.find((t) => t.id === here.view?.id);
   useCompanySwitch(txn && [txn.companyId, state.accounts.find((a) => a.id === txn.toAccountId)?.companyId], showList);
-  if (mode) return <NewEntry mode={mode} onMode={startEntry} onDone={goBack} onCancel={goBack} />;
+  if (mode) return <NewEntry mode={mode} about={about} onMode={startEntry} onDone={goBack} onCancel={goBack} />;
   if (importing) return <ImportWizard onDone={goBack} />;
   if (txn)
     return (
@@ -633,7 +700,7 @@ export const TransactionsPage: React.FC = () => {
             >
               <FileUp className="h-4 w-4" /> Import
             </button>
-            <button type="button" className={`${plainBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => exportCsv('transactions', ['Txn ID', 'Txn Date', 'Type', 'Party / Vendor', 'Remarks', 'Account', 'To Account', 'Amount', 'GST', 'TDS', 'UTR'], rows.map((t) => [t.txnCode, t.date, t.type, t.party, t.remarks, accountOf(t.accountId), accountOf(t.toAccountId), t.amount, t.gstAmount || 0, t.tdsAmount || 0, t.utr || '']))}>
+            <button type="button" className={`${plainBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => exportCsv('transactions', ['Txn ID', 'Txn Date', 'Type', 'Party / Vendor', 'Remarks', 'Account', 'To Account', 'Amount', 'GST', 'TDS', 'UTR'], rows.map((t) => [t.txnCode, t.date, t.type, t.party, t.remarks, t.paidById ? `Paid by ${buyerOf(t)}` : accountOf(t.accountId), accountOf(t.toAccountId), t.amount, t.gstAmount || 0, t.tdsAmount || 0, t.utr || '']))}>
               <Download className="h-4 w-4" /> Export
             </button>
             <button type="button" className={`${primaryBtn} !h-[30px] !px-2.5 !text-[12px]`} onClick={() => startEntry('expense')}>
@@ -694,11 +761,11 @@ export const TransactionsPage: React.FC = () => {
                   <span className="line-clamp-2">{t.remarks}</span>
                 </td>
                 <td className="text-[#475569]">
-                  {accountOf(t.accountId)}
+                  {t.paidById ? `Paid by ${buyerOf(t)}` : accountOf(t.accountId)}
                   {t.toAccountId && ` → ${accountOf(t.toAccountId)}`}
                 </td>
                 <td>
-                  <Badge label={t.type} tone={toneForTxnType(t.type)} /> {t.incomplete && <Badge label="Incomplete" tone="amber" />}
+                  <Badge label={t.staffPay || t.type} tone={toneForTxnType(t.type)} /> {t.incomplete && <Badge label="Incomplete" tone="amber" />}
                 </td>
                 <td className="text-right">
                   <Amount t={t} />

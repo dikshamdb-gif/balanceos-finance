@@ -85,6 +85,7 @@ const NONE: Partial<Record<BankKind, string>> = {
   'borrow-repay': 'No open borrowing',
   'lend-back': 'No open lending',
   'employee-back': 'No open employee loan',
+  'employee-paid-back': 'Nothing is owed to an employee',
   withdraw: 'Add a partner in Withdrawals first',
   'inter-new-out': 'Add another company account first',
   'inter-new-in': 'Add another company account first',
@@ -117,7 +118,7 @@ export const TargetCell: React.FC<Props> = ({ value, onChange, accountId, compan
     );
   }
   const list = targetsFor(state, value.kind, accountId, value.target);
-  const prompt = k.pick === 'partner' ? 'Select Partner' : k.pick === 'loan' ? 'Select Employee Loan' : k.pick === 'facility' ? 'Select Loan' : value.kind === 'transfer-in' || value.kind === 'inter-new-in' ? 'From which account' : 'To which account';
+  const prompt = k.pick === 'partner' ? 'Select Partner' : k.pick === 'loan' ? 'Select Employee Loan' : k.pick === 'claim' ? 'Select What Is Paid Back' : k.pick === 'facility' ? 'Select Loan' : value.kind === 'transfer-in' || value.kind === 'inter-new-in' ? 'From which account' : 'To which account';
   return (
     <select
       aria-label={`${name} ${k.pick === 'account' || k.pick === 'other-company' ? 'account' : k.pick}`}

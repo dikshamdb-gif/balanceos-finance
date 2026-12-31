@@ -4,14 +4,14 @@ Agreed work, done one at a time and only when asked for. Nothing here is started
 
 | # | Task | Status |
 |---|---|---|
-| 1 | Employee folder with sub-accounts | To do |
-| 2 | Reimbursement (paid by employee) | To do |
+| 1 | Employee folder with sub-accounts | Built, waiting for approval |
+| 2 | Reimbursement (paid by employee) | Built, waiting for approval |
 | 3 | Service-wise tracking and comparison | To do |
 | 4 | Folder profile with linked records | To do |
 | 5 | Recurring clients and next invoice | To do |
 | 6 | GST / TDS rates in Settings | To do |
 | 7 | Employee loan policy | To do |
-| 8 | Loan deduction start month | To do |
+| 8 | Loan deduction start month | Built with task 1, waiting for approval |
 | 9 | Invoice preview, sharing and branding | To do |
 | 10 | HRMS, Payroll and Trackline integration | Future |
 | 11 | AI analysis and forecasting | Future |

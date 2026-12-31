@@ -44,7 +44,7 @@ const CREATE = [
   { key: 'expense', label: 'Expense / Payout', icon: 'tab-expense', needs: 'transactions' },
   { key: 'transfer', label: 'Account Transfer', icon: 'tab-transfer', needs: 'transactions' },
   { key: 'borrow-lend', label: 'Borrow, lend & Inter', icon: 'tab-borrow', needs: 'borrowLend' },
-  { key: 'employee-loan', label: 'Employee Loan', icon: 'tab-loan', needs: 'employeeLoans' },
+  { key: 'employee', label: 'Employee', icon: 'tab-loan', needs: 'transactions' },
   { key: 'withdraw', label: 'Partner Withdrawal', icon: 'tab-withdraw', needs: 'withdrawals' },
   { key: 'invoice', label: 'Invoice', icon: 'nav-invoices', needs: 'invoices' },
 ] as const;

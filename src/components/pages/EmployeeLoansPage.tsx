@@ -4,6 +4,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import type { EmployeeLoan } from '../../types/finance';
 import { loanInterest, loanLeft, loanTotal } from '../../lib/loanMath';
+import { firstDeduction } from '../../lib/staff';
 import { formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { EmployeeLoanForm, RecoveryForm } from '../forms/Forms';
 import { Badge } from '../ui/Badge';
@@ -100,6 +101,7 @@ export const EmployeeLoansPage: React.FC = () => {
             items={[
               ['Loan ID', l.code],
               ['Monthly Installment (EMI)', formatINR(l.installmentAmount)],
+              ...(/payroll/i.test(l.recoveryMode) ? ([['Cut From Salary Starting', formatMonthLabel(firstDeduction(l))]] as Array<[string, string]>) : []),
               ['Recovery Mode', l.recoveryMode],
               ['Disbursement Date', formatDisplayDate(l.disbursementDate)],
               ['Expected Closure', formatDisplayDate(l.expectedClosureDate)],

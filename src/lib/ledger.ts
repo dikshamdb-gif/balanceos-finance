@@ -25,6 +25,9 @@ export function cashLegs(t: Transaction): Array<{ accountId: string; direction: 
     case 'Income':
       return main('in');
     case 'Expense':
+      // Paid by an employee: no account of the company moved.
+      return t.paidById ? [] : main('out');
+    case 'Reimbursement':
     case 'Partner Withdraw':
       return main('out');
     case 'Employee Loan':

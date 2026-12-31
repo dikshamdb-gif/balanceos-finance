@@ -2,16 +2,19 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useFinance, type PermissionKey } from '../../context/FinanceContext';
 import { findFolder, folderInUse, tagFor, type PartyKind } from '../../lib/parties';
 import type { FolderItem } from '../../types/finance';
+import { currentMonthISO } from '../../utils/format';
 import { Field, FormFoot, linkBtn } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 import { PARTY_NOUN, PartyContext, type PartyActions } from '../ui/PartyPicker';
 import { CompanyOptions, useStartCompany } from './Forms';
 
 export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string; tagId: string; companyId: string }; area?: PermissionKey; onDone: () => void; onSaved?: (name: string) => void; onTags?: () => void }> = ({ folder, start, area, onDone, onSaved, onTags }) => {
-  const { state, addFolder, updateFolder } = useFinance();
+  const { state, can, addFolder, updateFolder } = useFinance();
   const company = useStartCompany();
   const tags = state.tags.filter((t) => t.active || t.id === folder?.tagId);
   const [f, setF] = useState({ name: folder?.name || start?.name || '', tagId: folder?.tagId || start?.tagId || '', description: folder?.description || '', companyId: folder?.companyId || start?.companyId || company });
+  const [salary, setSalary] = useState('');
+  const asksSalary = !folder && can('employeeLoans') && Boolean(f.tagId) && f.tagId === tagFor(state.tags, 'employee');
   const fixed = Boolean(start) || Boolean(folder && folderInUse(state, folder));
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   return (
@@ -20,7 +23,7 @@ export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string;
       onSubmit={(e) => {
         e.preventDefault();
         const body = { ...f, name: f.name.trim(), description: f.description.trim() };
-        if (!(folder ? updateFolder(folder.id, body) : addFolder(body, area))) return;
+        if (!(folder ? updateFolder(folder.id, body) : addFolder(asksSalary && Number(salary) > 0 ? { ...body, salaries: [{ from: currentMonthISO(), amount: Number(salary) }] } : body, area))) return;
         onSaved?.(body.name);
         onDone();
       }}
@@ -52,7 +55,12 @@ export const FolderForm: React.FC<{ folder?: FolderItem; start?: { name: string;
           </select>
         </Field>
       )}
-      <Field label="Description">
+      {asksSalary && (
+        <Field label="Monthly Salary (₹)" hint="You can leave this empty and set it later">
+          <input type="number" min="0" step="0.01" placeholder="0.00" value={salary} onChange={(e) => setSalary(e.target.value)} />
+        </Field>
+      )}
+      <Field label={asksSalary ? 'Role / Description' : 'Description'}>
         <textarea rows={3} value={f.description} onChange={(e) => set({ description: e.target.value })} />
       </Field>
       <FormFoot onCancel={onDone} />

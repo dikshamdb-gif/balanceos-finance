@@ -6,7 +6,9 @@ import { addMonths } from '../../lib/ledger';
 import { interestAfter, interestFor, loanInterest, loanLeft } from '../../lib/loanMath';
 import { drawable } from '../../lib/partners';
 import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
-import { formatDisplayDate, formatINR, todayISO } from '../../utils/format';
+import { same } from '../../lib/parties';
+import { firstDeduction } from '../../lib/staff';
+import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel, monthsBetween, shiftMonth, todayISO } from '../../utils/format';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { AccountOptions, AttachmentField, Field, FormFoot, Section, linkBtn, type Attachment } from '../ui/Kit';
 
@@ -222,19 +224,20 @@ const InterestField: React.FC<{ value: InterestInput; onChange: (v: InterestInpu
 const ownEmi = (emi: number, amount: number, months: number) => (emi && Math.abs(emi - amount / Math.max(1, months)) > 1 ? String(emi) : '');
 
 /** A borrowing, lending or inter-company advance: new, or `facility` to correct one. */
-export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; facility?: BorrowLendFacility; swap?: React.ReactNode }> = ({ onDone, onCancel, nature, facility: old, tabs, swap }) => {
+export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; facility?: BorrowLendFacility; swap?: React.ReactNode; start?: { name: string; companyId: string } }> = ({ onDone, onCancel, nature, facility: old, tabs, swap, start }) => {
   const { state, createFacility, updateFacility } = useFinance();
   const { ensure } = useParties();
-  const company = useStartCompany();
-  const account = useStartAccount();
+  const chosen = useStartCompany();
   const accountFor = useAccountFor();
+  const company = start?.companyId || chosen;
+  const account = accountFor(company);
   const [f, setF] = useState(
     old
       ? {
           party: old.partyName, phone: old.contactPhone || '', company: old.companyId, toCompany: old.toCompanyId || '', account: old.accountId, toAccount: old.toAccountId || '', amount: String(old.principalAmount),
           emi: ownEmi(old.installmentAmount, old.principalAmount + (old.interestAmount || 0), old.tenureMonths), ...startInterest(old), tenure: String(old.tenureMonths), due: old.dueDay ? String(old.dueDay) : '', date: old.disbursementDate, utr: old.utr, purpose: old.purpose,
         }
-      : { party: '', phone: '', company, toCompany: '', account, toAccount: '', amount: '', emi: '', ...startInterest(), tenure: '12', due: '', date: todayISO(), utr: '', purpose: '' }
+      : { party: start?.name || '', phone: '', company, toCompany: '', account, toAccount: '', amount: '', emi: '', ...startInterest(), tenure: '12', due: '', date: todayISO(), utr: '', purpose: '' }
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const inter = nature === 'Inter-Company';
@@ -372,7 +375,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
               </Field>
               <Field label={nature === 'Borrowing' ? 'Disbursed Into Bank Account *' : 'Paid From Bank Account *'}>
                 <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-                  <AccountOptions only={notCard} company={state.selectedCompanyId} keep={old?.accountId} />
+                  <AccountOptions only={notCard} company={start?.companyId || state.selectedCompanyId} keep={old?.accountId} />
                 </select>
               </Field>
               {nature === 'Lending' && (
@@ -491,18 +494,20 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
   );
 };
 
-export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?: EmployeeLoan; swap?: React.ReactNode }> = ({ onDone, onCancel, loan: old, existing = false, tabs, swap }) => {
+export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?: EmployeeLoan; swap?: React.ReactNode; start?: { name: string; companyId: string } }> = ({ onDone, onCancel, loan: old, existing = false, tabs, swap, start }) => {
   const { state, createEmployeeLoan, updateEmployeeLoan } = useFinance();
   const { ensure } = useParties();
-  const company = useStartCompany();
-  const account = useStartAccount();
+  const chosen = useStartCompany();
+  const accountFor = useAccountFor();
+  const company = start?.companyId || chosen;
+  const account = accountFor(company);
   const [f, setF] = useState(
     old
       ? {
           name: old.employeeName, amount: String(old.principalAmount), left: '', got: String(old.openingRecovered), ...startInterest(old), tenure: String(old.tenureMonths),
-          emi: ownEmi(old.installmentAmount, old.principalAmount + (old.interestAmount || 0), old.tenureMonths), mode: old.recoveryMode, account: old.disbursementAccountId, date: old.disbursementDate, purpose: old.purpose,
+          emi: ownEmi(old.installmentAmount, old.principalAmount + (old.interestAmount || 0), old.tenureMonths), mode: old.recoveryMode, from: firstDeduction(old), account: old.disbursementAccountId, date: old.disbursementDate, purpose: old.purpose,
         }
-      : { name: '', amount: '', left: '', got: '', ...startInterest(), tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', account, date: todayISO(), purpose: '' }
+      : { name: start?.name || '', amount: '', left: '', got: '', ...startInterest(), tenure: '12', emi: '', mode: 'Auto-Deduct via Monthly Payroll', from: '', account, date: todayISO(), purpose: '' }
   );
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   // The account decides which company's books this belongs to.
@@ -511,7 +516,13 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
   const cost = readInterest(f, num(f.amount), months, old);
   const total = Math.round((num(f.amount) + (cost.interestAmount || 0)) * 100) / 100;
   const autoEmi = Math.ceil(total / months);
-  const closes = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.expectedClosureDate : addMonths(f.date, months);
+  // Cut from the salary from the month after the loan, unless another month is chosen.
+  const usual = f.date ? shiftMonth(f.date.slice(0, 7), 1) : currentMonthISO();
+  const from = f.from || usual;
+  const wait = monthsBetween(usual, from);
+  const payroll = /payroll/i.test(f.mode);
+  const kept = old && f.date === old.disbursementDate && months === old.tenureMonths && from === firstDeduction(old);
+  const closes = !f.date ? '' : kept ? old.expectedClosureDate : addMonths(f.date, months + (payroll ? wait : 0));
   const recovered = f.left === '' ? 0 : Math.max(0, Math.round((total - num(f.left)) * 100) / 100);
   return (
     <form
@@ -531,6 +542,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
             recoveryMode: f.mode,
             disbursementAccountId: f.account,
             disbursementDate: f.date,
+            deductFrom: payroll && from !== usual ? from : undefined,
             expectedClosureDate: closes,
             purpose: f.purpose,
           });
@@ -549,7 +561,8 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           recoveryMode: f.mode,
           disbursementAccountId: f.account,
           disbursementDate: f.date,
-          expectedClosureDate: addMonths(f.date, months),
+          deductFrom: payroll && from !== usual ? from : undefined,
+          expectedClosureDate: closes,
           purpose: f.purpose,
           alreadyDisbursed: existing,
         });
@@ -593,7 +606,7 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
           </Field>
           <Field label={existing ? 'Paid From Bank Account' : 'Disbursement Bank Account *'}>
             <select required={!existing} value={f.account} onChange={(e) => set({ account: e.target.value })}>
-              <AccountOptions only={notCard} company={state.selectedCompanyId} keep={old?.disbursementAccountId} />
+              <AccountOptions only={notCard} company={start?.companyId || state.selectedCompanyId} keep={old?.disbursementAccountId} />
             </select>
           </Field>
           <Field label="Recovery Mode">
@@ -603,6 +616,20 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
               <option>Cash</option>
             </select>
           </Field>
+          {payroll && !existing && (
+            <Field label="Cut From Salary Starting" hint={total > 0 ? `${formatINR(Math.min(total, num(f.emi) || autoEmi))} a month, ${formatMonthLabel(from)} to ${formatMonthLabel(shiftMonth(from, Math.max(1, Math.ceil(total / (num(f.emi) || autoEmi))) - 1))}` : undefined}>
+              <select value={from} onChange={(e) => set({ from: e.target.value })}>
+                {Array.from({ length: 13 }, (_, i) => shiftMonth(f.date ? f.date.slice(0, 7) : currentMonthISO(), i))
+                  .concat(from)
+                  .filter((m, i, all) => all.indexOf(m) === i)
+                  .map((m) => (
+                    <option key={m} value={m}>
+                      {formatMonthLabel(m)}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          )}
           <Field label="Purpose & Agreement Notes" className="sm:col-span-2">
             <textarea rows={3} placeholder="Remarks here..." value={f.purpose} onChange={(e) => set({ purpose: e.target.value })} />
           </Field>
@@ -614,17 +641,17 @@ export const EmployeeLoanForm: React.FC<FormProps & { existing?: boolean; loan?:
   );
 };
 
-export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: React.ReactNode }> = ({ onDone, onCancel, loan, tabs, swap }) => {
+export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: React.ReactNode; start?: { name: string; companyId: string } }> = ({ onDone, onCancel, loan, tabs, swap, start: who }) => {
   const { state, recordEmployeeLoanRecovery } = useFinance();
   const startCompany = useStartCompany();
-  const [company, setCompany] = useState(startCompany);
+  const [company, setCompany] = useState(who?.companyId || startCompany);
   const page = Boolean(tabs);
-  const open = state.employeeLoans.filter((l) => l.status === 'Active' && (page ? l.companyId === company : state.selectedCompanyId === 'all' || l.companyId === state.selectedCompanyId));
+  const open = state.employeeLoans.filter((l) => l.status === 'Active' && (!who || same(l.employeeName, who.name)) && (page ? l.companyId === company : state.selectedCompanyId === 'all' || l.companyId === state.selectedCompanyId));
   const seed = (l?: EmployeeLoan) => ({ id: l?.id || '', amount: l ? String(Math.min(loanLeft(l), l.installmentAmount || loanLeft(l))) : '', account: l?.disbursementAccountId || '' });
-  const start = useStartAccount();
-  const [f, setF] = useState({ ...seed(loan), channel: 'Payroll Salary Deduction', date: todayISO(), utr: '', remarks: '', ...(loan ? {} : { account: start }) });
-  const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const accountFor = useAccountFor();
+  const start = accountFor(company);
+  const [f, setF] = useState({ ...seed(loan || (who && open[0])), channel: page ? 'NEFT Transfer' : 'Payroll Salary Deduction', date: todayISO(), utr: '', remarks: '', ...(loan ? {} : { account: start }) });
+  const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const picked = state.employeeLoans.find((l) => l.id === f.id);
   const due = picked && loanLeft(picked);
   const deposit = (
@@ -652,7 +679,7 @@ export const RecoveryForm: React.FC<FormProps & { loan?: EmployeeLoan; swap?: Re
           {tabs}
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Company">
-              <select value={company} onChange={(e) => (setCompany(e.target.value), set({ ...seed(), account: accountFor(e.target.value) }))}>
+              <select disabled={Boolean(who)} value={company} onChange={(e) => (setCompany(e.target.value), set({ ...seed(), account: accountFor(e.target.value) }))}>
                 <CompanyOptions />
               </select>
             </Field>

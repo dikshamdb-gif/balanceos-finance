@@ -13,6 +13,7 @@ type Named = Pick<AppState, 'transactions' | 'invoices' | 'employeeLoans' | 'fac
 /** Every name in the books with the company it is used in. Entries point at their folder; the rest is matched by name. */
 const usesOf = (s: Named): Array<{ folderId?: string; name: string; companyId: string }> => [
   ...s.transactions.filter((t) => t.folderId).map((t) => ({ folderId: t.folderId, name: t.party, companyId: t.companyId })),
+  ...s.transactions.filter((t) => t.paidById).map((t) => ({ folderId: t.paidById, name: '', companyId: t.companyId })),
   ...s.invoices.map((i) => ({ name: i.client, companyId: i.companyId })),
   ...s.employeeLoans.map((l) => ({ name: l.employeeName, companyId: l.companyId })),
   ...s.facilities.filter((f) => f.nature !== 'Inter-Company').map((f) => ({ name: f.partyName, companyId: f.companyId })),

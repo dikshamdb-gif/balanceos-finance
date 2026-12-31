@@ -40,6 +40,8 @@ export function toneForTxnType(type: string): Tone {
       return 'purple';
     case 'Employee Loan':
       return 'blue';
+    case 'Reimbursement':
+      return 'purple';
     case 'Partner Withdraw':
       return 'slate';
     default:

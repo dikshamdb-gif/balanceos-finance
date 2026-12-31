@@ -8,6 +8,8 @@ import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
 import { invoiceFields } from '../lib/receipts';
+import { claimLeft, entriesOf, hidePay, isStaff, withSalary } from '../lib/staff';
+import { extraEntry, payBackEntries, salaryEntries, staffEditProblem, staffRemoval, type ExtraInput, type PayBackInput, type SalaryInput } from '../lib/staffPay';
 import { barredRole, drawRefusal, dropPartners, hasWaiting, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
@@ -28,6 +30,7 @@ import type {
   PageId,
   PartnerProfile,
   RolePermissionMatrix,
+  StaffPay,
   TagItem,
   Transaction,
   UserItem,
@@ -61,7 +64,7 @@ const AREA_LABEL: Record<PermissionKey, string> = {
   invoices: 'invoices',
   banking: 'bank accounts',
   borrowLend: 'borrow & lend',
-  employeeLoans: 'employee loans',
+  employeeLoans: 'employee pay and loans',
   withdrawals: 'withdrawals',
   taxes: 'taxes',
   settings: 'settings',
@@ -119,6 +122,9 @@ export interface TransactionPatch {
   attachmentId?: string;
   /** Income only: the invoice it pays, or '' for none. Left out, the link stays. */
   invoiceId?: string;
+  /** Expense in an employee's folder only: what the pay was for, or '' for none. Left out, it stays. */
+  staffPay?: StaffPay | '';
+  staffMonth?: string;
 }
 
 export type InvoiceDraft = Omit<Invoice, 'id' | 'paidAmount' | 'status' | 'seq'>;
@@ -169,7 +175,13 @@ interface FinanceContextValue {
   loadSampleData: () => boolean;
   updateCurrentUser: (patch: Partial<Pick<AppState['currentUser'], 'name' | 'email' | 'phone' | 'defaultCompanyId'>>) => boolean;
 
-  addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[]) => boolean;
+  /** With `by`, an employee paid from their own money: no account moves and the company owes them. */
+  addExpenses: (companyId: string, accountId: string, rows: ExpenseBatchRow[], by?: { employee: string; approvedBy: string }) => boolean;
+  paySalaries: (input: SalaryInput) => boolean;
+  addStaffPay: (input: ExtraInput) => boolean;
+  payBack: (input: PayBackInput) => boolean;
+  setSalary: (folderId: string, step: { from: string; amount: number; note: string }) => boolean;
+  removeSalaryStep: (folderId: string, from: string) => boolean;
   addIncome: (input: IncomeInput) => boolean;
   addTransfer: (input: { companyId: string; fromAccountId: string; toAccountId: string; date: string; amount: number; transferMode: string; utr: string; remarks: string; attachmentName?: string; attachmentId?: string }) => boolean;
   /** Books an incomplete bank line where it belongs: income, expense, transfer, loan, withdrawal or inter-company. */
@@ -400,7 +412,9 @@ function overpays(s: AppState, invoiceId: string, t: Pick<Transaction, 'amount' 
 }
 
 /** Undo the records that exist only because of these transactions. Returns a reason when that is not possible. */
-function removeTxns(s: AppState, ids: Set<string>): Result {
+function removeTxns(s: AppState, picked: Set<string>): Result {
+  const ids = staffRemoval(s.transactions, picked);
+  if (typeof ids === 'string') return ids;
   const gone = s.transactions.filter((t) => ids.has(t.id));
   const left = s.transactions.filter((t) => !ids.has(t.id));
   let next: AppState = { ...s, transactions: left };
@@ -478,6 +492,15 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
       base: limit > 0 && total > limit && s.withdrawalPolicy.overLimitAlertGate ? notify(base, { category: 'Compliance', title: `${p.name} passed the ${formatINR(limit)} monthly limit.`, targetPage: 'withdrawals' }, 'np-4') : base,
       patch: { type: 'Partner Withdraw', party: p.name, partnerId: p.id, withdrawalId: w.id },
     };
+  }
+  if (c.kind === 'employee-paid-back') {
+    const claim = s.transactions.find((x) => x.id === c.target);
+    const f = s.folders.find((x) => x.id === claim?.paidById);
+    if (!claim || !f) return 'That expense no longer exists';
+    if (claim.companyId !== l.companyId) return 'That expense belongs to another company';
+    const left = claimLeft(s.transactions, claim.id);
+    if (l.amount > left + 0.005) return `Only ${formatINR(left)} is left to pay back for ${claim.party}`;
+    return { base: s, patch: { type: 'Reimbursement', party: f.name, folderId: f.id, claimId: claim.id } };
   }
   if (c.kind === 'employee-new') {
     const [base, folderId] = withFolder(s, party, l.companyId, 'employee');
@@ -863,11 +886,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, 'Profile saved') && (setDevice({ email: patch.email?.trim().toLowerCase() || ref.current.currentUser.email }), true);
 
   /* ---------- Transactions ---------- */
-  const addExpenses: FinanceContextValue['addExpenses'] = (companyId, accountId, rows) =>
+  const addExpenses: FinanceContextValue['addExpenses'] = (companyId, accountId, rows, by) =>
     change('transactions', (s) => {
-      const from = s.accounts.find((a) => a.id === accountId);
-      if (!from) return 'Choose the account this was paid from';
-      if (from.companyId && from.companyId !== companyId) return `${from.displayName} belongs to another company. Choose an account of this company.`;
+      const from = by ? undefined : s.accounts.find((a) => a.id === accountId);
+      if (by && !by.employee.trim()) return 'Choose the employee who paid';
+      if (!by && !from) return 'Choose the account this was paid from';
+      if (from && from.companyId && from.companyId !== companyId) return `${from.displayName} belongs to another company. Choose an account of this company.`;
       const used = rows.filter((r) => r.amount || r.party.trim());
       if (!used.length) return 'Enter a vendor and an amount';
       for (const [i, r] of used.entries()) {
@@ -882,6 +906,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         base = with_;
         return id;
       });
+      const [withStaff, paidById] = by ? withFolder(base, by.employee, companyId, 'employee') : [base, undefined];
+      base = withStaff;
       const next = addTxns(
         base,
         used.map((r, i) => {
@@ -893,21 +919,58 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             party: r.party.trim(),
             folderId: folderIds[i],
             remarks: r.remarks.trim() || `Paid to ${r.party.trim()}`,
-            accountId,
+            accountId: by ? '' : accountId,
+            paidById,
+            approvedBy: by?.approvedBy.trim() || undefined,
             amount: cleanAmount(r.amount - tds),
             gstInclusive: r.gstInclusive,
             gstRate: r.gstInclusive ? r.gstRate : 0,
             gstAmount: r.gstInclusive ? gstInside(r.amount, r.gstRate) : 0,
             tdsAmount: tds || undefined,
-            utr: r.utr?.trim() || `EXP${String(Date.now()).slice(-6)}${i}`,
+            utr: r.utr?.trim() || (by ? '' : `EXP${String(Date.now()).slice(-6)}${i}`),
             attachmentName: r.attachmentName,
             attachmentId: r.attachmentId,
           };
         })
       );
       const total = used.reduce((n, r) => n + r.amount, 0);
-      return audit(next, 'Transactions', used.length > 1 ? 'Expenses added' : 'Expense added', `${used.length > 1 ? `${used.length} entries` : used[0].party.trim()} totalling ${formatINR(total)} from ${accountName(s, accountId)}.`);
+      return audit(next, 'Transactions', used.length > 1 ? 'Expenses added' : 'Expense added', `${used.length > 1 ? `${used.length} entries` : used[0].party.trim()} totalling ${formatINR(total)} ${by ? `paid by ${by.employee.trim()}` : `from ${accountName(s, accountId)}`}.`);
     }, rows.filter((r) => r.amount > 0).length > 1 ? `${rows.filter((r) => r.amount > 0).length} expenses saved` : 'Expense saved');
+
+  const paySalaries = (i: SalaryInput) => {
+    const some = i.rows.length > 1;
+    return change('employeeLoans', (s) => {
+      const items = salaryEntries(s, i, () => uid('pay'));
+      if (typeof items === 'string') return items;
+      // The first salary someone gets is their monthly salary until it is changed.
+      const folders = s.folders.map((f) => {
+        const r = f.salaries?.length ? undefined : i.rows.find((x) => x.folderId === f.id);
+        return r ? { ...f, salaries: withSalary(f.salaries, { from: i.month, amount: cleanAmount(r.salary) }) } : f;
+      });
+      return audit(addTxns({ ...s, folders }, items), 'Employees', some ? 'Salaries paid' : 'Salary paid', `${i.rows.length} ${some ? 'employees' : 'employee'} for ${i.month}, from ${accountName(s, i.accountId)}.`);
+    }, some ? `${i.rows.length} salaries saved` : 'Salary saved');
+  };
+  const addStaffPay = (i: ExtraInput) =>
+    change('employeeLoans', (s) => {
+      const t = extraEntry(s, i);
+      return typeof t === 'string' ? t : audit(addTxns(s, [t]), 'Employees', `${i.pay} paid`, `${t.party}, from ${accountName(s, i.accountId)}.`);
+    }, `${i.pay} saved`);
+  const payBack = (i: PayBackInput) =>
+    change('transactions', (s) => {
+      const items = payBackEntries(s, i);
+      return typeof items === 'string' ? items : audit(addTxns(s, items), 'Employees', 'Paid back', `${formatINR(i.amount)} to ${items[0].party} from ${accountName(s, i.accountId)}.`);
+    }, 'Payment saved');
+  const setSalary: FinanceContextValue['setSalary'] = (id, step) =>
+    change('employeeLoans', (s) => {
+      const f = s.folders.find((x) => x.id === id);
+      if (!f) return 'Choose the employee';
+      if (!(cleanAmount(step.amount) > 0)) return 'Enter the monthly salary';
+      if (!/^\d{4}-\d{2}$/.test(step.from)) return 'Choose the month it starts';
+      const salaries = withSalary(f.salaries, { from: step.from, amount: cleanAmount(step.amount), note: step.note.trim() || undefined });
+      return audit({ ...s, folders: s.folders.map((x) => (x.id === id ? { ...x, salaries } : x)) }, 'Employees', 'Salary changed', `${f.name}, from ${step.from}.`);
+    }, 'Salary updated. Salaries already paid stay as they are.');
+  const removeSalaryStep: FinanceContextValue['removeSalaryStep'] = (id, from) =>
+    change('employeeLoans', (s) => audit({ ...s, folders: s.folders.map((x) => (x.id === id ? { ...x, salaries: x.salaries?.filter((y) => y.from !== from) } : x)) }, 'Employees', 'Salary change removed', `${s.folders.find((x) => x.id === id)?.name}, from ${from}.`), 'Salary change removed', 'info');
 
   const incomeTxn = (s: AppState, input: IncomeInput): NewTxn | string => {
     const inv = input.invoiceId ? s.invoices.find((i) => i.id === input.invoiceId) : undefined;
@@ -1028,6 +1091,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (acc.type === 'Corporate Card' && choice.kind !== 'expense') return 'Choose a bank or cash account';
       const tds = kind.extra === 'gst' ? cleanAmount(p.tdsAmount) : 0;
       if (tds < 0) return 'TDS can not be negative';
+      if (t.staffPay && !can('employeeLoans')) return 'Your role can not change employee pay';
+      if (t.payId && s.transactions.some((x) => x.id !== t.id && x.payId === t.payId)) return 'This was saved together with a salary. Delete that salary and pay it again instead.';
+      if (t.paidById) return 'An employee paid this, so it stays an expense. Delete it if it is wrong.';
       const base = detach(s, t);
       if (typeof base === 'string') return base;
       const companyId = p.accountId === t.accountId && !t.toAccountId ? t.companyId : acc.companyId || t.companyId;
@@ -1061,6 +1127,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!isDate(p.date)) return 'Enter a date';
       if (!(p.amount > 0) && !(p.amount === 0 && t.type === 'Income' && t.invoiceId && p.tdsAmount > 0)) return 'Enter an amount above zero';
       if (!p.party.trim()) return 'Enter the party name';
+      const staffPay = t.type === 'Expense' && !t.paidById ? (p.staffPay ?? t.staffPay) || undefined : undefined;
+      if ((t.staffPay || staffPay) && !can('employeeLoans')) return 'Your role can not change employee pay';
+      if (staffPay === 'Salary' && !(p.staffMonth || t.staffMonth)) return 'Choose the salary month';
+      if (staffPay && !findFolder(s.folders, p.party, t.companyId)) return 'Choose the employee';
       const plain = t.type === 'Income' || t.type === 'Expense';
       const wanted = t.type === 'Income' ? p.invoiceId ?? t.invoiceId ?? '' : t.invoiceId || '';
       const relinked = wanted !== (t.invoiceId || '');
@@ -1082,8 +1152,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         party: p.party.trim(),
         folderId,
         remarks: p.remarks.trim(),
-        accountId: p.accountId,
+        accountId: t.paidById ? '' : p.accountId,
         toAccountId,
+        staffPay,
+        staffMonth: staffPay === 'Salary' ? p.staffMonth || t.staffMonth : t.type === 'Expense' ? undefined : t.staffMonth,
         amount,
         utr: p.utr.trim(),
         attachmentName: p.attachmentName,
@@ -1097,6 +1169,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ...(t.currency === 'USD' && t.exchangeRate ? { foreignAmount: round2(amount / t.exchangeRate) } : {}),
         ...(relinked ? invoiceFields(t, inv, amount, tds, p.gstInclusive ? p.gstRate : 0) : {}),
       };
+      const no = staffEditProblem(s.transactions, t, next);
+      if (no) return no;
       if (wanted) {
         const over = overpays(s, wanted, next, t.id);
         if (over) return over;
@@ -1129,21 +1203,23 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           facilities,
           employeeLoans,
           withdrawals: s.withdrawals.map((w) => (w.id === t.withdrawalId ? { ...w, date: p.date, amount, accountId: p.accountId, utr: p.utr.trim(), remarks: p.remarks.trim() } : w)),
-          transactions: s.transactions.map((x) => (x.id === id ? next : x)),
+          // One salary is one bank payment, so the day and the account stay the same for all of its parts.
+          transactions: s.transactions.map((x) => (x.id === id ? next : t.payId && x.payId === t.payId ? { ...x, date: next.date, accountId: next.accountId, utr: next.utr } : x)),
         },
         'Transactions',
         'Entry edited',
-        `${t.txnCode}: ${formatINR(t.amount)} → ${formatINR(amount)}, ${accountName(s, p.accountId)}.${relinked ? ` Invoice ${s.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo || 'none'} → ${inv?.invoiceNo || 'none'}.` : ''}`
+        `${t.txnCode}: ${staffPay ? staffPay : `${formatINR(t.amount)} → ${formatINR(amount)}`}${t.paidById ? '' : `, ${accountName(s, p.accountId)}`}.${relinked ? ` Invoice ${s.invoices.find((i) => i.id === t.invoiceId)?.invoiceNo || 'none'} → ${inv?.invoiceNo || 'none'}.` : ''}`
       );
     }, 'Changes saved');
 
   const deleteTransactions = (ids: string[]) => {
     const ok = change('transactions', (s) => {
-      const set = new Set(ids);
-      const next = removeTxns(s, set);
+      const next = removeTxns(s, new Set(ids));
       if (typeof next === 'string') return next;
-      const gone = s.transactions.filter((t) => set.has(t.id));
-      return audit(next, 'Transactions', gone.length > 1 ? 'Entries deleted' : 'Entry deleted', gone.map((t) => `${t.txnCode} ${t.party || t.remarks} ${formatINR(t.amount)}`).slice(0, 8).join('; ') + (gone.length > 8 ? ` and ${gone.length - 8} more` : ''));
+      const left = new Set(next.transactions.map((t) => t.id));
+      const gone = s.transactions.filter((t) => !left.has(t.id));
+      if (gone.some((t) => t.staffPay) && !can('employeeLoans')) return 'Your role can not delete employee pay';
+      return audit(next, 'Transactions', gone.length > 1 ? 'Entries deleted' : 'Entry deleted', gone.map((t) => (t.staffPay ? `${t.txnCode} ${t.staffPay}` : `${t.txnCode} ${t.party || t.remarks} ${formatINR(t.amount)}`)).slice(0, 8).join('; ') + (gone.length > 8 ? ` and ${gone.length - 8} more` : ''));
     }, ids.length > 1 ? `${ids.length} entries deleted and balances updated` : 'Entry deleted and balance updated', 'info');
     return ok;
   };
@@ -1536,13 +1612,17 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return audit(moved, 'Folders', 'Folder updated', name || old.name);
     }, 'Folder saved');
   const deleteFolder = (id: string) =>
-    change('transactions', (s) =>
-      audit(
+    change('transactions', (s) => {
+      const f = s.folders.find((x) => x.id === id);
+      // The link to the employee is what says who owes whom.
+      if (f && isStaff(s, f) && entriesOf(s.transactions, id).some((t) => t.staffPay || t.paidById || t.claimId)) return `${f.name} has pay or company purchases recorded. Mark them as left instead, so the record stays.`;
+      return audit(
         { ...s, folders: s.folders.filter((f) => f.id !== id), transactions: s.transactions.map((t) => (t.folderId === id ? { ...t, folderId: undefined } : t)) },
         'Folders',
         'Folder deleted',
-        s.folders.find((f) => f.id === id)?.name || ''
-      ), 'Folder deleted; its entries are kept', 'info');
+        f?.name || ''
+      );
+    }, 'Folder deleted; its entries are kept', 'info');
   const addTag = (tag: Omit<TagItem, 'id'>) =>
     change('transactions', (s) => {
       if (!tag.name.trim()) return 'Enter a tag name';
@@ -1666,10 +1746,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
+  // Rules always work on the full books; only what is put on screen is held back.
+  const seesPay = Boolean(state.roles.find((r) => r.name === state.currentUser.role)?.permissions.employeeLoans);
+  const shown = useMemo(() => (seesPay ? state : hidePay(state)), [state, seesPay]);
+
   return (
     <FinanceContext.Provider
       value={{
-        state,
+        state: shown,
         phase,
         sync,
         slowConnect,
@@ -1695,6 +1779,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         loadSampleData,
         updateCurrentUser,
         addExpenses,
+        paySalaries,
+        addStaffPay,
+        payBack,
+        setSalary,
+        removeSalaryStep,
         addIncome,
         addTransfer,
         categorizeTransaction,

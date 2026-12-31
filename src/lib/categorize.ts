@@ -3,11 +3,13 @@ import type { AppState, FolderItem, PageId, Transaction } from '../types/finance
 import { cashLegs, derive } from './ledger';
 import { loanLeft } from './loanMath';
 import { drawRefusal } from './partners';
+import { claimsOf } from './staff';
+import { netOfPay } from './staffPay';
 import type { PartyKind } from './parties';
 
 /** Everything a bank line can turn out to be. The direction is which way money moved in that bank account. */
 export type BankKind =
-  | 'expense' | 'transfer-out' | 'borrow-repay' | 'lend-new' | 'employee-new' | 'withdraw' | 'inter-new-out' | 'inter-repay-out'
+  | 'expense' | 'transfer-out' | 'borrow-repay' | 'lend-new' | 'employee-new' | 'employee-paid-back' | 'withdraw' | 'inter-new-out' | 'inter-repay-out'
   | 'income' | 'transfer-in' | 'borrow-new' | 'lend-back' | 'employee-back' | 'inter-new-in' | 'inter-repay-in';
 
 export interface BankChoice {
@@ -27,7 +29,7 @@ interface KindInfo {
   page: PageId;
   saved: string;
   party?: PartyKind;
-  pick?: 'account' | 'other-company' | 'facility' | 'loan' | 'partner';
+  pick?: 'account' | 'other-company' | 'facility' | 'loan' | 'partner' | 'claim';
   extra?: 'gst' | 'months';
 }
 export const KINDS: Record<BankKind, KindInfo> = {
@@ -36,6 +38,7 @@ export const KINDS: Record<BankKind, KindInfo> = {
   'borrow-repay': { label: 'Borrow Repayment', dir: 'out', page: 'borrow-lend', saved: 'Repayment saved in Borrow & Lend', pick: 'facility' },
   'lend-new': { label: 'Lend (New)', dir: 'out', page: 'borrow-lend', saved: 'Lending saved in Borrow & Lend', party: 'party', extra: 'months' },
   'employee-new': { label: 'Employee Loan Given', dir: 'out', page: 'employee-loans', saved: 'Loan saved in Employee Loans', party: 'employee', extra: 'months' },
+  'employee-paid-back': { label: 'Paid Back to Employee', dir: 'out', page: 'transactions', saved: 'Saved in the employee folder', pick: 'claim' },
   withdraw: { label: 'Partner Withdrawal', dir: 'out', page: 'withdrawals', saved: 'Withdrawal saved in Withdrawals', pick: 'partner' },
   'inter-new-out': { label: 'Inter-Company Given', dir: 'out', page: 'borrow-lend', saved: 'Inter-company entry saved in Borrow & Lend', pick: 'other-company', extra: 'months' },
   'inter-repay-out': { label: 'Inter-Company Repayment', dir: 'out', page: 'borrow-lend', saved: 'Settlement saved in Borrow & Lend', pick: 'facility' },
@@ -51,7 +54,7 @@ export const KIND_LIST = Object.keys(KINDS) as BankKind[];
 export const startChoice = (kind: BankKind): BankChoice => ({ kind, party: '', target: '', extra: '', invoiceId: '' });
 export const isReady = (c: BankChoice) => Boolean(KINDS[c.kind].party ? c.party.trim() : c.target);
 
-type Books = Pick<AppState, 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies' | 'users' | 'roles' | 'currentUser'>;
+type Books = Pick<AppState, 'transactions' | 'folders' | 'accounts' | 'facilities' | 'employeeLoans' | 'partners' | 'companies' | 'users' | 'roles' | 'currentUser'>;
 /** What the second box offers for a kind that points at an existing record of the account's company. `name` is what to look for in a narration; `keep` is the record already chosen. */
 export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = ''): Array<{ id: string; label: string; name: string; left?: number }> {
   const { pick } = KINDS[kind];
@@ -66,6 +69,13 @@ export function targetsFor(s: Books, kind: BankKind, accountId: string, keep = '
         return { id: a.id, label: pick === 'other-company' ? `${co} — ${a.displayName}` : a.displayName, name: a.displayName };
       });
   if (pick === 'partner') return s.partners.filter((p) => p.id === keep || !drawRefusal(s, p)).map((p) => ({ id: p.id, label: p.name, name: p.name }));
+  if (pick === 'claim')
+    return claimsOf(s.transactions)
+      .filter((c) => (c.left > 0 || c.t.id === keep) && own(c.t))
+      .map((c) => {
+        const name = s.folders.find((f) => f.id === c.t.paidById)?.name || 'Employee';
+        return { id: c.t.id, label: `${name} — ${c.t.party} (${money(c.left)})`, name, left: c.left };
+      });
   if (pick === 'loan') return s.employeeLoans.filter((l) => l.status === 'Active' && own(l)).map((l) => ({ id: l.id, label: `${l.employeeName} — ${l.code} (${money(loanLeft(l))})`, name: l.employeeName, left: loanLeft(l) }));
   if (pick === 'facility')
     return s.facilities
@@ -93,7 +103,7 @@ export function partyIn(narration: string, folders: FolderItem[]): string {
 }
 
 /** A first guess from the narration. It is only shown, never booked by itself unless the other box could be filled too. */
-export function suggest(s: Books & Pick<AppState, 'folders' | 'invoices'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
+export function suggest(s: Books & Pick<AppState, 'invoices'>, narration: string, dir: 'in' | 'out', accountId: string): BankChoice {
   const t = narration.toLowerCase();
   const companyId = s.accounts.find((a) => a.id === accountId)?.companyId;
   const mine = (x: { companyId: string }) => !companyId || x.companyId === companyId;
@@ -138,7 +148,9 @@ export function alreadyBooked(list: Transaction[], legs: (t: Transaction) => Arr
       !t.importKey?.startsWith(`${line.accountId}|`) &&
       !t.mirror?.importKey?.startsWith(`${line.accountId}|`) &&
       days(t.date, line.date) <= (t.type === 'Transfer' || t.type === 'Inter-Company' ? 3 : 0) &&
-      legs(t).some((l) => l.accountId === line.accountId && l.direction === line.dir && l.amount === line.amount)
+      (legs(t).some((l) => l.accountId === line.accountId && l.direction === line.dir && l.amount === line.amount) ||
+        // A salary leaves the bank as one amount, after the EMI.
+        (t.staffPay === 'Salary' && Boolean(t.payId) && line.dir === 'out' && t.accountId === line.accountId && netOfPay(list, t) === line.amount))
   );
 }
 
@@ -152,6 +164,8 @@ export function kindOf(t: Transaction): BankKind {
       return 'transfer-out';
     case 'Partner Withdraw':
       return 'withdraw';
+    case 'Reimbursement':
+      return 'employee-paid-back';
     case 'Employee Loan':
       return t.loanAction === 'disburse' ? 'employee-new' : 'employee-back';
     case 'Borrow':

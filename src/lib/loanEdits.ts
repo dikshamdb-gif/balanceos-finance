@@ -10,7 +10,7 @@ export type FacilityPatch = Pick<
 >;
 export type LoanPatch = Pick<
   EmployeeLoan,
-  'employeeName' | 'principalAmount' | 'openingRecovered' | 'interestRate' | 'interestAmount' | 'tenureMonths' | 'installmentAmount' | 'recoveryMode' | 'disbursementAccountId' | 'disbursementDate' | 'expectedClosureDate' | 'purpose'
+  'employeeName' | 'principalAmount' | 'openingRecovered' | 'interestRate' | 'interestAmount' | 'tenureMonths' | 'installmentAmount' | 'recoveryMode' | 'disbursementAccountId' | 'disbursementDate' | 'deductFrom' | 'expectedClosureDate' | 'purpose'
 >;
 
 const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);

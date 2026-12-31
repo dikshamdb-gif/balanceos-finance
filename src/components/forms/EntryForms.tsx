@@ -55,15 +55,16 @@ const newRow = (date = todayISO()): Row => ({ key: Math.random(), date, party: '
 const blank = (r: Row) => !r.party.trim() && !r.amount && !r.remarks.trim() && !r.file;
 const slashDate = (d: string) => d.split('-').reverse().join('/');
 
-export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
+/** `paidBy` opens it for something an employee bought with their own money. */
+export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; companyId: string } }> = ({ onDone, onCancel, tabs, paidBy }) => {
   const { addExpenses, pushToast } = useFinance();
   const { ensure } = useParties();
   const startCompany = useStartCompany();
   const startAccount = useStartAccount();
   const accountFor = useAccountFor();
-  const [d, setD, clearDraft] = useDraft('expense', () => {
+  const [d, setD, clearDraft] = useDraft(paidBy ? `claim_${paidBy.companyId}_${paidBy.name}` : 'expense', () => {
     const r = newRow();
-    return { company: startCompany, account: startAccount, rows: [r], active: r.key };
+    return { company: paidBy?.companyId || startCompany, account: startAccount, rows: [r], active: r.key, own: Boolean(paidBy), employee: paidBy?.name || '', approvedBy: '' };
   });
   const { rows, active } = d;
   const form = useRef<HTMLFormElement>(null);
@@ -111,6 +112,8 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
         const used = rows.filter((r) => !blank(r));
         const bad = used.map((r) => problem(r, rows.indexOf(r))).find(Boolean);
         if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
+        const employee = d.own ? await ensure(d.employee || '', 'employee', d.company) : '';
+        if (d.own && !employee) return d.employee?.trim() ? undefined : pushToast('Choose the employee who paid', 'error');
         const names: string[] = [];
         for (const r of used) {
           const party = await ensure(r.party, 'vendor', d.company);
@@ -121,7 +124,8 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
         const ok = addExpenses(
           d.company,
           d.account,
-          used.map((r, i) => ({ date: r.date, party: names[i], amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id }))
+          used.map((r, i) => ({ date: r.date, party: names[i], amount: num(r.amount), gstInclusive: num(r.gst) > 0, gstRate: num(r.gst), remarks: r.remarks, attachmentName: r.file?.name, attachmentId: r.file?.id })),
+          employee ? { employee, approvedBy: d.approvedBy || '' } : undefined
         );
         if (!ok) return;
         clearDraft();
@@ -130,17 +134,36 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
     >
       <Section>
         {tabs}
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={`grid gap-3 sm:grid-cols-2 ${d.own ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <Field label="Company">
-            <select value={d.company} onChange={(e) => setD((o) => ({ ...o, company: e.target.value, account: accountFor(e.target.value) }))}>
+            <select disabled={Boolean(paidBy?.name)} value={d.company} onChange={(e) => setD((o) => ({ ...o, company: e.target.value, account: accountFor(e.target.value), employee: '' }))}>
               <CompanyOptions />
             </select>
           </Field>
-          <Field label="Paid From Account">
-            <select required value={d.account} onChange={(e) => setD((o) => ({ ...o, account: e.target.value }))}>
-              <AccountOptions company={d.company} />
-            </select>
-          </Field>
+          {!paidBy && (
+            <Field label="Who Paid?">
+              <select value={d.own ? 'own' : 'us'} onChange={(e) => setD((o) => ({ ...o, own: e.target.value === 'own' }))}>
+                <option value="us">Company account</option>
+                <option value="own">Employee, from their own money</option>
+              </select>
+            </Field>
+          )}
+          {d.own ? (
+            <>
+              <Field label="Employee *">
+                <PartyPicker kind="employee" companyId={d.company} required readOnly={Boolean(paidBy?.name)} placeholder="Select or add an employee" value={d.employee || ''} onChange={(employee) => setD((o) => ({ ...o, employee }))} />
+              </Field>
+              <Field label="Approved By">
+                <input placeholder="Who allowed it" value={d.approvedBy || ''} onChange={(e) => setD((o) => ({ ...o, approvedBy: e.target.value }))} />
+              </Field>
+            </>
+          ) : (
+            <Field label="Paid From Account">
+              <select required value={d.account} onChange={(e) => setD((o) => ({ ...o, account: e.target.value }))}>
+                <AccountOptions company={d.company} />
+              </select>
+            </Field>
+          )}
         </div>
       </Section>
       <div>
@@ -238,7 +261,15 @@ export const ExpenseForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => 
           </table>
         </div>
       </div>
-      <BalancePreview moves={[{ accountId: d.account, change: -total }]} />
+      {d.own ? (
+        total > 0 && (
+          <p role="status" className="rounded-[8px] border border-[#bfdbfe] bg-[#eff6ff] px-3 py-2.5 text-[13px] text-[#1e3a8a]">
+            <b className="font-semibold">When you save:</b> Expense goes up by {formatINR(total)}. No bank account changes. We owe {d.employee?.trim() || 'the employee'} {formatINR(total)} for this.
+          </p>
+        )
+      ) : (
+        <BalancePreview moves={[{ accountId: d.account, change: -total }]} />
+      )}
       <div className="mt-auto">
         <FormFoot
           onCancel={() => {

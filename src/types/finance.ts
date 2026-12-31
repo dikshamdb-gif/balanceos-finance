@@ -30,7 +30,12 @@ export type TransactionType =
   | 'Lend'
   | 'Inter-Company'
   | 'Employee Loan'
+  /** Money given back to an employee for something they bought for the company. The expense was counted when they bought it. */
+  | 'Reimbursement'
   | 'Partner Withdraw';
+
+/** What a payment to an employee was for. All of these are expenses. */
+export type StaffPay = 'Salary' | 'Bonus' | 'Compensation';
 
 export interface OrganizationSettings {
   orgName: string;
@@ -126,6 +131,16 @@ export interface Transaction {
   interestComponent?: number;
   partnerId?: string;
   withdrawalId?: string;
+  staffPay?: StaffPay;
+  /** The month a salary is for, or the one an EMI was cut from: YYYY-MM. */
+  staffMonth?: string;
+  /** Entries saved together as one salary payment: the salary, the EMI kept back and what was given back. */
+  payId?: string;
+  /** Expense only: folder of the employee who paid from their own money. The entry then has no account. */
+  paidById?: string;
+  approvedBy?: string;
+  /** Reimbursement only: the expense it pays back. */
+  claimId?: string;
   incomplete?: boolean;
   updatedBy: string;
   attachmentName?: string;
@@ -260,6 +275,8 @@ export interface EmployeeLoan {
   recoveryMode: string;
   disbursementAccountId: string;
   disbursementDate: string;
+  /** First month an EMI is cut from the salary: YYYY-MM. Unset: the month after the loan was given. */
+  deductFrom?: string;
   expectedClosureDate: string;
   purpose: string;
   status: 'Active' | 'Closed'; // derived
@@ -318,7 +335,18 @@ export interface FolderItem {
   tagId: string;
   description: string;
   companyId: string;
+  /** Employees: the monthly salary and every change to it. */
+  salaries?: SalaryStep[];
+  /** Employees: they no longer work here. Their record stays. */
+  left?: boolean;
   seq?: number;
+}
+
+export interface SalaryStep {
+  /** First month this salary is for: YYYY-MM. */
+  from: string;
+  amount: number;
+  note?: string;
 }
 
 export interface UserItem {

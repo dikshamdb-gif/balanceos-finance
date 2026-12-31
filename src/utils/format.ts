@@ -59,6 +59,12 @@ export function generateUTR(prefix = 'HDFCR5'): string {
   return `${prefix}${stamp}${rand}`;
 }
 
+/** Whole months from one YYYY-MM to another. */
+export function monthsBetween(a: string, b: string): number {
+  const n = (m: string) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7));
+  return n(b) - n(a);
+}
+
 export function formatMonthLabel(ym: string): string {
   if (ym === 'all') return 'All time';
   const [y, m] = ym.split('-');

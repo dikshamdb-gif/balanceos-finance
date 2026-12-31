@@ -25,7 +25,7 @@ const PERMS: Array<[PermissionKey, string, string]> = [
   ['invoices', 'Invoices', 'Create invoices, record payments and add links'],
   ['banking', 'Banking', 'Manage accounts, ledgers and transfers'],
   ['borrowLend', 'Borrow & Lend', 'Create facilities and record settlements'],
-  ['employeeLoans', 'Employee Loans', 'Give loans and record recovery'],
+  ['employeeLoans', 'Employee Pay & Loans', 'See and pay salaries, bonus and loans'],
   ['withdrawals', 'Withdrawals', 'Be a partner and record withdrawals'],
   ['taxes', 'Taxes', 'View GST and TDS'],
   ['settings', 'Settings', 'Change organization, users and roles'],

@@ -217,7 +217,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
       .forEach((t) => {
         const folder = state.folders.find((f) => f.id === t.folderId);
         const tag = state.tags.find((tg) => tg.id === folder?.tagId);
-        const label = tag?.name || folder?.name || 'Other';
+        const label = t.staffPay ? (t.staffPay === 'Salary' ? 'Salaries' : 'Bonus & Extra Pay') : tag?.name || folder?.name || 'Other';
         map.set(label, (map.get(label) || 0) + t.amount);
       });
     const all = Math.max(1, [...map.values()].reduce((n, v) => n + v, 0));
@@ -544,7 +544,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                 </div>
               </div>
               <div className="mt-6 border-t border-[#e2e8f0] pt-1.5 text-right">
-                <button type="button" onClick={() => onQuickCreate('employee-loan')} className={linkBtn}>
+                <button type="button" onClick={() => onQuickCreate('employee:loan-back')} className={linkBtn}>
                   + Record Recovery
                 </button>
               </div>
@@ -689,7 +689,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onQuickCreate }) =
                     <td className="whitespace-nowrap text-[#475569]">{formatDisplayDate(t.date)}</td>
                     <td className="text-[#475569]">{((t.type === 'Income' || t.type === 'Expense') && state.folders.find((f) => f.id === t.folderId)?.name) || t.type}</td>
                     <td className="font-medium">{t.remarks}</td>
-                    <td className="whitespace-nowrap text-[#475569]">{state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
+                    <td className="whitespace-nowrap text-[#475569]">{t.paidById ? `Paid by ${state.folders.find((f) => f.id === t.paidById)?.name || 'an employee'}` : state.accounts.find((a) => a.id === t.accountId)?.displayName}</td>
                     <td className="!pr-0 text-right">
                       <Amount t={t} />
                     </td>

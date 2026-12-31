@@ -51,7 +51,7 @@ export function profitAndLoss(s: AppState, companyId: string, period: string, st
       else if (f?.toCompanyId === companyId) add(expense, 'Interest paid', t.interestComponent);
     }
     if ((companyId !== 'all' && t.companyId !== companyId) || !inPeriod(t.date, period, start)) continue;
-    const label = t.incomplete ? 'Not categorized' : s.folders.find((f) => f.id === t.folderId)?.name || 'Other';
+    const label = t.incomplete ? 'Not categorized' : t.staffPay ? (t.staffPay === 'Salary' ? 'Salaries' : 'Bonus & extra pay') : s.folders.find((f) => f.id === t.folderId)?.name || 'Other';
     if (t.type === 'Income') add(income, label, grossOf(t) - (t.gstAmount || 0));
     else if (t.type === 'Expense') add(expense, label, grossOf(t) - (t.gstAmount || 0));
     else if (t.interestComponent && t.type === 'Borrow') add(expense, 'Interest paid', t.interestComponent);
@@ -80,7 +80,7 @@ export function cashFlow(s: AppState, companyId: string, period: string, start: 
     if (put && take) continue;
     if (inPeriod(t.date, period, start)) {
       const cardBill = t.type === 'Transfer' && s.accounts.find((a) => a.id === t.toAccountId)?.type === 'Corporate Card';
-      const label = cardBill ? 'Card bills paid' : t.type === 'Borrow' ? 'Borrowing' : t.type === 'Lend' ? 'Lending' : t.type === 'Employee Loan' ? 'Employee loans' : t.type === 'Partner Withdraw' ? 'Partner withdrawals' : t.type;
+      const label = cardBill ? 'Card bills paid' : t.type === 'Borrow' ? 'Borrowing' : t.type === 'Lend' ? 'Lending' : t.type === 'Employee Loan' ? 'Employee loans' : t.type === 'Reimbursement' ? 'Paid back to employees' : t.type === 'Partner Withdraw' ? 'Partner withdrawals' : t.type;
       const l = lines.get(label) || { in: 0, out: 0 };
       lines.set(label, { in: l.in + put, out: l.out + take });
       closing += put - take;

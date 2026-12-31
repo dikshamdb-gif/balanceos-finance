@@ -3,12 +3,14 @@ import { Plus, Tags } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import { cashLegs, inPeriod } from '../../lib/ledger';
+import { isStaff } from '../../lib/staff';
 import type { FolderItem, TagItem, Transaction } from '../../types/finance';
 import { formatDisplayDate, formatINR } from '../../utils/format';
 import { FolderForm } from '../forms/PartyDialog';
 import { Badge, TAG_TONE } from '../ui/Badge';
 import { Icon } from '../ui/Icon';
-import { EmptyState, Field, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, PagedTable, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useCompanySwitch, useConfirm, usePaged, usePeriods } from '../ui/Kit';
+import { EmployeeFolder } from './EmployeeFolder';
+import { EmptyState, Field, FilterSelect, FormFoot, MonthPager, PageHead, Pager, RowMenu, SearchBox, PagedTable, Strip, Table, Toolbar, card, plainBtn, primaryBtn, rowCls, useCompanySwitch, useConfirm, usePaged, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
 const TagForm: React.FC<{ tag?: TagItem; onDone: () => void }> = ({ tag, onDone }) => {
@@ -103,10 +105,11 @@ const TagManager: React.FC<{ onEdit: (t: TagItem | 'new') => void }> = ({ onEdit
 const isIn = (t: Transaction) => cashLegs(t)[0]?.direction === 'in';
 
 export const FoldersPage: React.FC = () => {
-  const { state, deleteFolder, here, goTo, goBack, showList } = useFinance();
+  const { state, can, deleteFolder, here, goTo, goBack, showList } = useFinance();
   const confirm = useConfirm();
   const [search, setSearch] = useKept('folders.search', '');
   const periods = usePeriods();
+  const [tagId, setTagId] = useKept('folders.tag', 'all');
   const [find, setFind] = useKept('folders.find', '');
   const [period, setPeriod] = useKept('folders.period', 'all');
   const [tagForm, setTagForm] = useState<TagItem | 'new' | null>(null);
@@ -129,8 +132,8 @@ export const FoldersPage: React.FC = () => {
   }, [state.folders, state.tags, state.transactions]);
   const q = search.trim().toLowerCase();
   const mine = stats.filter((x) => co === 'all' || x.folder.companyId === co);
-  const rows = mine.filter(({ folder: f }) => !q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q));
-  const paged = usePaged(rows, 'folders', `${q}|${state.selectedCompanyId}`);
+  const rows = mine.filter(({ folder: f }) => (tagId === 'all' || f.tagId === tagId) && (!q || `${f.name} ${f.description} ${state.tags.find((t) => t.id === f.tagId)?.name || ''}`.toLowerCase().includes(q)));
+  const paged = usePaged(rows, 'folders', `${q}|${tagId}|${state.selectedCompanyId}`);
   const open = stats.find((x) => x.folder.id === openId);
   useCompanySwitch(open && [open.folder.companyId], showList);
 
@@ -151,6 +154,13 @@ export const FoldersPage: React.FC = () => {
     </>
   );
 
+  if (open && isStaff(state, open.folder))
+    return (
+      <>
+        <EmployeeFolder key={open.folder.id} folder={open.folder} onEdit={() => setForm(open.folder)} onDelete={() => void remove(open)} />
+        {modals}
+      </>
+    );
   if (open) {
     const w = find.trim().toLowerCase();
     const inMonth = open.txns.filter((t) => inPeriod(t.date, period, periods.start));
@@ -211,6 +221,12 @@ export const FoldersPage: React.FC = () => {
   return (
     <div className="space-y-5">
       <Toolbar label="Search folders" search={search} onSearch={setSearch}>
+        <FilterSelect label="Tag" value={tagId} onChange={setTagId} options={[['all', 'All tags'], ...state.tags.map((t): [string, string] => [t.id, t.name])]} />
+        {can('employeeLoans') && mine.some((x) => isStaff(state, x.folder)) && (
+          <button type="button" onClick={() => goTo('transactions', { kind: 'new', id: 'employee:salary' })} className={plainBtn}>
+            <Icon name="tab-loan" /> Pay Salaries
+          </button>
+        )}
         <button type="button" onClick={() => setTagsOpen(true)} className={plainBtn}>
           <Tags className="h-4 w-4" /> Manage Tags
         </button>
@@ -221,12 +237,13 @@ export const FoldersPage: React.FC = () => {
       <div className={`${card} overflow-hidden`}>
         <Table
           heads={['Name', ...(showCompany ? ['Company'] : []), 'Description', 'Last Transaction (₹)', 'Action>']}
-          empty={!rows.length && (mine.length ? <EmptyState title="No folder matches" text="Try another search." /> : <EmptyState title="No folders yet" text="Add your clients, vendors and employees here, or while making an entry." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
+          empty={!rows.length && (mine.length ? <EmptyState title="No folder matches" text="Try another search or tag." /> : <EmptyState title="No folders yet" text="Add your clients, vendors and employees here, or while making an entry." action={{ label: 'Add New', onClick: () => setForm('new') }} />)}
         >
           {paged.shown.map((x) => (
             <tr key={x.folder.id} onClick={() => setOpenId(x.folder.id)} className={rowCls}>
               <td className="whitespace-nowrap font-medium">
                 {x.folder.name} {x.tag && <Badge label={x.tag.name} tone={TAG_TONE[x.tag.color]} className="ml-2" />}
+                {x.folder.left && <Badge label="Left" tone="slate" className="ml-1.5" />}
               </td>
               {showCompany && <td className="text-[#475569]">{companyOf(x.folder.companyId)}</td>}
               <td className="text-[#475569]">{x.folder.description || '—'}</td>

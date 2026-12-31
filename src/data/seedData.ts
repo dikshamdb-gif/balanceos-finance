@@ -168,6 +168,7 @@ const tags: TagItem[] = [
     EMPLOYEE_TAG,
   ];
 
+const employee = (id: string, seq: number, name: string, description: string, companyId: string, amount: number): FolderItem => ({ id, seq, name, tagId: EMPLOYEE_TAG.id, description, companyId, salaries: [{ from: '2026-04', amount }] });
 const folders: FolderItem[] = [
     { id: 'fol-bbq', seq: 1, name: 'BBQ Nation', tagId: 'tag-client', description: 'Enterprise product retainer & analytics portal', companyId: 'comp-1' },
     { id: 'fol-mass', seq: 2, name: 'Massmetrics', tagId: 'tag-client', description: 'SaaS platform UI/UX & cloud engineering', companyId: 'comp-1' },
@@ -183,6 +184,11 @@ const folders: FolderItem[] = [
     { id: 'fol-travel', seq: 12, name: 'Travel & Client Visits', tagId: 'tag-office', description: 'Flights, hotels and client workshops', companyId: 'comp-1' },
     { id: 'fol-pantry', seq: 13, name: 'Office Pantry & Courier', tagId: 'tag-office', description: 'Tea, snacks and courier', companyId: 'comp-1' },
     { id: 'fol-cab', seq: 14, name: 'Local Conveyance', tagId: 'tag-office', description: 'Cab fares for client meetings', companyId: 'comp-2' },
+    { id: 'fol-notion', seq: 15, name: 'Notion', tagId: 'tag-saas', description: 'Team notes and documents', companyId: 'comp-1' },
+    employee('fol-rohan', 16, 'Rohan Verma', 'Senior Engineer', 'comp-1', 50000),
+    employee('fol-ananya', 17, 'Ananya Deshmukh', 'Product Designer', 'comp-1', 65000),
+    employee('fol-rahul', 18, 'Rahul Sharma', 'Growth Manager', 'comp-2', 60000),
+    employee('fol-vikram', 19, 'Vikram Kulkarni', 'DevOps Engineer', 'comp-3', 55000),
   ];
 
 const invoices: Invoice[] = [
@@ -552,6 +558,7 @@ const rows: Row[] = [
   ['2026-12-12', 'comp-1', 'Borrow', 'Vertex Design Studio', 'acc-hdfc', 59000, 'BL-002 — Repayment #1 (₹ 50,000 principal + ₹ 9,000 interest)', 'HDFCN2635509182', ARJUN, { facilityId: 'fac-2', facilityAction: 'event', interestComponent: 9000 }],
   T('2026-12-12', 'comp-2', 'Expense', 'Google Ads India', 'fol-gads', 'acc-sbi', 125000, 0, 'Q4 search & performance campaign', 'UPI63918204', PRIYA),
   T('2026-12-14', 'comp-1', 'Expense', 'AWS India Cloud Services', 'fol-aws', 'acc-card-icici', 84500, 0, 'Production cloud infrastructure — Dec 2026', 'NACH882104', PRIYA),
+  ['2026-12-14', 'comp-1', 'Expense', 'Notion', '', 2400, 'Team plan for a month, paid from own card', '', ARJUN, { folderId: 'fol-notion', paidById: 'fol-rohan', approvedBy: ARJUN }],
   T('2026-12-15', 'comp-1', 'Income', 'Apex Tech Solutions Pvt Ltd', 'fol-apex', 'acc-hdfc', 245000, 10, 'Payment against INV-2026-1042', 'HDFCR520261215991', ARJUN, { invoiceId: 'inv-1042' }),
   ['2026-12-15', 'comp-2', 'Income', '', 'acc-sbi', 85000, 'NEFT CR-HDFC0004829103-KAVERI LOGISTICS ADVANCE', 'HDFCR0004829103', 'Statement import', { incomplete: true }],
   ['2026-12-16', 'comp-1', 'Expense', '', 'acc-hdfc', 6400, 'UPI/ZEPTO CORP/884120 — Pantry & office supplies', 'UPI88412099', 'Statement import', { incomplete: true }],
