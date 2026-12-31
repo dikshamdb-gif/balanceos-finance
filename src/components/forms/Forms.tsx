@@ -414,9 +414,9 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
 };
 
 /** Repayment, recovery or settlement of something already open. */
-export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFacility; nature?: BorrowLendNature; swap?: React.ReactNode; start?: { name: string; companyId: string } }> = ({ onDone, onCancel, facility, nature, tabs, swap, start: who }) => {
+export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFacility; nature?: BorrowLendNature; swap?: React.ReactNode }> = ({ onDone, onCancel, facility, nature, tabs, swap }) => {
   const { state, recordFacilityEvent } = useFinance();
-  const open = state.facilities.filter((x) => x.status === 'Active' && (!nature || x.nature === nature) && (!who || (same(x.partyName, who.name) && x.companyId === who.companyId)) && (state.selectedCompanyId === 'all' || x.companyId === state.selectedCompanyId || x.toCompanyId === state.selectedCompanyId));
+  const open = state.facilities.filter((x) => x.status === 'Active' && (!nature || x.nature === nature) && (state.selectedCompanyId === 'all' || x.companyId === state.selectedCompanyId || x.toCompanyId === state.selectedCompanyId));
   const seed = (x?: BorrowLendFacility) => ({
     id: x?.id || '',
     amount: x ? String(Math.min(loanLeft(x), x.installmentAmount || loanLeft(x))) : '',
@@ -424,7 +424,7 @@ export const FacilityEventForm: React.FC<FormProps & { facility?: BorrowLendFaci
     account: (x?.nature === 'Inter-Company' ? x.toAccountId : x?.accountId) || '',
     toAccount: (x?.nature === 'Inter-Company' && x.accountId) || '',
   });
-  const [f, setF] = useState({ ...seed(facility || (who && open[0])), date: todayISO(), utr: '', remarks: '' });
+  const [f, setF] = useState({ ...seed(facility), date: todayISO(), utr: '', remarks: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const x = state.facilities.find((y) => y.id === f.id);
   const kind = x?.nature || nature;

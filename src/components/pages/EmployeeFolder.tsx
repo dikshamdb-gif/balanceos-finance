@@ -1,19 +1,18 @@
 import React, { useState } from 'react';
-import { Folder as FolderIcon, FolderOpen, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import { cashLegs, inPeriod, round2 } from '../../lib/ledger';
 import { loanLeft, loanTotal } from '../../lib/loanMath';
 import { claimsOf, entriesOf, facilitiesOf, firstDeduction, loansOf, salaryFor, salaryPaid, standing, tabOf, type StaffTab } from '../../lib/staff';
-import { placeOf, subOf } from '../../lib/subfolders';
-import type { FolderItem, SubFolder, Transaction } from '../../types/finance';
+import type { FolderItem, Transaction } from '../../types/finance';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel } from '../../utils/format';
 import { PayBackForm, type StaffKind } from '../forms/StaffForms';
 import { Badge, TAG_TONE } from '../ui/Badge';
-import { EmptyState, Field, FormFoot, MonthPager, PageHead, PagedTable, RowMenu, SearchBox, Section, Strip, Table, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, usePeriods } from '../ui/Kit';
+import { EmptyState, MonthPager, PageHead, PagedTable, RowMenu, SearchBox, Section, Strip, Table, UnderTabs, card, plainBtn, primaryBtn, rowBtn, rowCls, useConfirm, usePeriods } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
-const TABS: Array<{ id: string; label: string; pay?: boolean; add: StaffKind; empty: string }> = [
+const TABS: Array<{ id: StaffTab; label: string; pay?: boolean; add: StaffKind; empty: string }> = [
   { id: 'all', label: 'All', add: 'salary', empty: 'Salary, loans and everything else for this person will show here.' },
   { id: 'salary', label: 'Salary', pay: true, add: 'salary', empty: 'No salary is recorded yet.' },
   { id: 'extra', label: 'Bonus & Extra', pay: true, add: 'extra', empty: 'No bonus or compensation is recorded yet.' },
@@ -32,26 +31,23 @@ const what = (t: Transaction): string => {
 };
 
 export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; onDelete: () => void }> = ({ folder, onEdit, onDelete }) => {
-  const { state, can, goTo, goBack, updateFolder, removeSalaryStep, saveSub, removeSub } = useFinance();
+  const { state, can, goTo, goBack, updateFolder, removeSalaryStep } = useFinance();
   const confirm = useConfirm();
   const periods = usePeriods();
-  const [picked, setTab] = useKept<string>('folders.staffTab', 'all');
+  const [picked, setTab] = useKept<StaffTab>('folders.staffTab', 'all');
   const [find, setFind] = useKept('folders.find', '');
   const [period, setPeriod] = useKept('folders.period', 'all');
   const [paying, setPaying] = useState<string | null>(null);
   const seesPay = can('employeeLoans');
-  const [naming, setNaming] = useState<SubFolder | null>(null);
-  const tabs = [...TABS.filter((t) => !t.pay || seesPay), ...(folder.subs || []).map((x) => ({ id: x.id, label: x.name, pay: false, add: 'own' as StaffKind, empty: `Nothing is in ${x.name} yet.` }))];
-  const own = folder.subs?.find((x) => x.id === picked);
+  const tabs = TABS.filter((t) => !t.pay || seesPay);
   const tab = tabs.find((t) => t.id === picked) || tabs[0];
 
-  const say = (t: Transaction) => subOf([folder], t)?.name || what(t);
   const mine = entriesOf(state.transactions, folder.id).filter((t) => seesPay || (tabOf(t) !== 'loan' && !t.staffPay));
   const q = find.trim().toLowerCase();
   const inTime = mine.filter((t) => inPeriod(t.date, period, periods.start));
-  const list = inTime.filter((t) => (tab.id === 'all' || placeOf(folder, t) === tab.id) &&
+  const list = inTime.filter((t) => (tab.id === 'all' || tabOf(t) === tab.id) &&
       // Purchases have their own table on that tab, with what is left of each.
-      !(tab.id === 'claim' && t.paidById) && (!q || `${t.party} ${t.remarks} ${t.txnCode} ${t.amount} ${say(t)}`.toLowerCase().includes(q)));
+      !(tab.id === 'claim' && t.paidById) && (!q || `${t.party} ${t.remarks} ${t.txnCode} ${t.amount} ${what(t)}`.toLowerCase().includes(q)));
   const now = standing(state, folder);
   const month = currentMonthISO();
   const short = formatMonthLabel(month).slice(0, 3);
@@ -62,17 +58,9 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
   const loans = loansOf(state, folder);
   const others = [...facilitiesOf(state, folder, 'Lending')];
   const borrowed = facilitiesOf(state, folder, 'Borrowing');
-  const unsorted = seesPay ? mine.filter((t) => say(t) === 'Not sorted').length : 0;
+  const unsorted = seesPay ? mine.filter((t) => what(t) === 'Not sorted').length : 0;
   const tag = state.tags.find((t) => t.id === folder.tagId);
-  const add = (kind: StaffKind) => goTo('transactions', { kind: 'new', id: `employee:${kind}:${folder.id}${kind === 'own' ? `:${tab.id}` : ''}` });
-  /** What is still open in a sub-folder. It stays open until the last rupee is paid back. */
-  const factOf = (id: string) => {
-    const left = id === 'loan' ? now.owesUs : id === 'borrow' ? now.borrowed : id === 'claim' ? now.claims : 0;
-    return left ? `${formatINR(left)} open` : '';
-  };
-  const dropSub = async (x: SubFolder) => {
-    if (await confirm({ title: `Delete the sub-folder "${x.name}"?`, text: 'Only an empty sub-folder can be deleted.', confirmLabel: 'Delete', danger: true })) if (removeSub(folder.id, x.id)) setTab('all');
-  };
+  const add = (kind: StaffKind) => goTo('transactions', { kind: 'new', id: `employee:${kind}:${folder.id}` });
   const co = state.companies.length > 1 && state.companies.find((c) => c.id === folder.companyId)?.name;
   const accountOf = (t: Transaction) => (t.paidById ? 'Their own money' : state.accounts.find((a) => a.id === t.accountId)?.displayName || '—');
   const toggleLeft = async () => {
@@ -137,37 +125,18 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
           { label: `We Owe ${folder.name.split(' ')[0]}`, value: formatINR(now.weOwe), color: now.weOwe ? 'text-[#b91c1c]' : '' },
         ]}
       />
-      <div role="group" aria-label="Sub-folders" className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(168px,1fr))]">
-        {tabs.map((t) => {
-          const n = t.id === 'all' ? inTime.length : inTime.filter((x) => placeOf(folder, x) === t.id).length;
-          const on = t.id === tab.id;
-          const fact = factOf(t.id);
-          return (
-            <button key={t.id} type="button" aria-pressed={on} onClick={() => setTab(t.id)} className={`min-w-0 rounded-[8px] border px-3 py-3 text-left ${on ? 'border-[#0b63e5] bg-[#eff6ff]' : 'border-[#e2e8f0] bg-white hover:bg-[#f8fafc]'}`}>
-              <span className={`flex items-center gap-2 text-[13px] font-semibold ${on ? 'text-[#004cb6]' : ''}`}>
-                {on ? <FolderOpen className="h-4 w-4 shrink-0" /> : <FolderIcon className="h-4 w-4 shrink-0 text-[#64748b]" />}
-                <span className="truncate">{t.label}</span>
-              </span>
-              <span className={`mt-1 block truncate text-[12px] ${fact ? 'font-medium text-[#92400e]' : 'text-[#64748b]'}`}>{fact || (n ? `${n} ${n > 1 ? 'entries' : 'entry'}` : 'Empty')}</span>
-            </button>
-          );
+      <UnderTabs
+        label="Accounts of this employee"
+        value={tab.id}
+        onChange={(v) => setTab(v as StaffTab)}
+        options={tabs.map((t) => {
+          const n = t.id === 'all' ? inTime.length : inTime.filter((x) => tabOf(x) === t.id).length;
+          return { id: t.id, label: n ? `${t.label} (${n})` : t.label };
         })}
-        {can('transactions') && (
-          <button type="button" onClick={() => setNaming({ id: '', name: '' })} className="flex items-center justify-center gap-2 rounded-[8px] border border-dashed border-[#94a3b8] px-3 py-3 text-[13px] font-medium text-[#004cb6] hover:bg-[#eff6ff]">
-            <Plus className="h-4 w-4" /> New Sub-folder
-          </button>
-        )}
-      </div>
-      <div className="flex min-h-[32px] items-center gap-2">
-        <h3 className="text-[14px] font-semibold">
-          <span className="font-medium text-[#64748b]">{folder.name} – </span>
-          {tab.id === 'all' ? 'All entries' : tab.label}
-        </h3>
-        {own && can('transactions') && <RowMenu label="Sub-folder actions" items={[{ label: 'Rename', onClick: () => setNaming(own) }, { label: 'Delete', danger: true, onClick: () => void dropSub(own) }]} />}
-      </div>
+      />
       {tab.id === 'all' && unsorted > 0 && (
         <p className="rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">
-          {unsorted} {unsorted > 1 ? 'entries are' : 'entry is'} not sorted yet. Open one, press Edit and choose its sub-folder. Nothing changes in the bank.
+          {unsorted} {unsorted > 1 ? 'entries are' : 'entry is'} not sorted yet. Open one, press Edit and choose Salary, Bonus or Compensation. Nothing changes in the bank.
         </p>
       )}
       {tab.id === 'salary' && (
@@ -207,7 +176,7 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
       {tab.id === 'borrow' && borrowed.length > 0 && loanTable(borrowed.map(facility), 'Returned')}
       {tab.id === 'claim' && claims.length > 0 && (
         <div className={`${card} overflow-hidden`}>
-          <Table heads={['Bought On', 'What', 'Approved By', 'Amount>', 'Paid Back>', 'Left>', 'Status', 'Action>']}>
+          <Table heads={['Bought On', 'What', 'Approved By', 'Amount>', 'Paid Back>', 'Left>', 'Action>']}>
             {claims.map((c) => (
               <tr key={c.t.id} onClick={() => goTo('transactions', { kind: 'open', id: c.t.id })} className={rowCls}>
                 <td className="whitespace-nowrap">{formatDisplayDate(c.t.date)}</td>
@@ -219,16 +188,13 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
                 <td className="whitespace-nowrap text-right">{formatINR(c.t.amount)}</td>
                 <td className="whitespace-nowrap text-right text-[#15803d]">{formatINR(c.paid)}</td>
                 <td className="whitespace-nowrap text-right font-medium">{formatINR(c.left)}</td>
-                <td>
-                  <Badge label={c.left <= 0 ? 'Paid back' : c.paid ? 'Part paid' : 'Open'} tone={c.left > 0 ? 'amber' : 'green'} />
-                </td>
                 <td className="text-right" onClick={(e) => e.stopPropagation()}>
                   {c.left > 0 ? (
                     <button type="button" className={rowBtn} onClick={() => setPaying(c.t.id)}>
                       Pay Back
                     </button>
                   ) : (
-                    '—'
+                    <Badge label="Paid back" tone="green" />
                   )}
                 </td>
               </tr>
@@ -244,7 +210,7 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
             <tr key={t.id} onClick={() => goTo('transactions', { kind: 'open', id: t.id })} className={rowCls}>
               <td className="whitespace-nowrap">{formatDisplayDate(t.date)}</td>
               <td className="whitespace-nowrap font-medium">
-                {say(t)}
+                {what(t)}
                 {t.staffPay === 'Salary' && t.staffMonth && <span className="block font-normal text-[#64748b]">{formatMonthLabel(t.staffMonth)}</span>}
               </td>
               <td className="text-[#475569]">
@@ -260,22 +226,6 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
           );
         })}
       </PagedTable>}
-      <Modal open={naming !== null} onClose={() => setNaming(null)} title={naming?.id ? 'Rename Sub-folder' : `New Sub-folder for ${folder.name}`} maxWidthClass="max-w-[480px]">
-        {naming && (
-          <form
-            className="space-y-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (saveSub(folder.id, naming.name, naming.id || undefined)) setNaming(null);
-            }}
-          >
-            <Field label="Name" hint="Entries here count as a normal expense. Salary, loan, borrow and reimbursement already have their own.">
-              <input required autoFocus placeholder="For example: Travel" value={naming.name} onChange={(e) => setNaming({ ...naming, name: e.target.value })} />
-            </Field>
-            <FormFoot onCancel={() => setNaming(null)} />
-          </form>
-        )}
-      </Modal>
       <Modal open={paying !== null} onClose={() => setPaying(null)} title={`Pay Back ${folder.name}`} maxWidthClass="max-w-[640px]">
         {paying && <PayBackForm who={folder} claimId={paying} onDone={() => setPaying(null)} onCancel={() => setPaying(null)} />}
       </Modal>

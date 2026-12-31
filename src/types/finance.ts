@@ -105,8 +105,6 @@ export interface Transaction {
   type: TransactionType;
   party: string;
   folderId?: string;
-  /** Expense in an employee's folder only: a sub-folder added by name. The usual ones follow from the kind of entry. */
-  subId?: string;
   remarks: string;
   accountId: string;
   toAccountId?: string;
@@ -341,14 +339,7 @@ export interface FolderItem {
   salaries?: SalaryStep[];
   /** Employees: they no longer work here. Their record stays. */
   left?: boolean;
-  /** Employees: sub-folders added by name, next to Salary, Loan and the other usual ones. */
-  subs?: SubFolder[];
   seq?: number;
-}
-
-export interface SubFolder {
-  id: string;
-  name: string;
 }
 
 export interface SalaryStep {

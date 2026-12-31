@@ -72,9 +72,7 @@ export function salaryEntries(s: Books, i: SalaryInput, newId: () => string): Ne
 
 export interface ExtraInput {
   folderId: string;
-  /** Left out for an expense in a sub-folder added by name. */
-  pay?: Exclude<StaffPay, 'Salary'>;
-  subId?: string;
+  pay: Exclude<StaffPay, 'Salary'>;
   amount: number;
   accountId: string;
   date: string;
@@ -84,11 +82,9 @@ export interface ExtraInput {
 export function extraEntry(s: Books, i: ExtraInput): NewEntry | string {
   const f = s.folders.find((x) => x.id === i.folderId);
   if (!f) return 'Choose the employee';
-  const sub = i.pay ? undefined : f.subs?.find((x) => x.id === i.subId);
-  if (!i.pay && !sub) return 'Choose the sub-folder';
   if (!(money(i.amount) > 0)) return 'Enter an amount above zero';
   if (!isDate(i.date)) return 'Enter a date';
-  return payer(s, i.accountId, f.companyId) || { date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Expense', staffPay: i.pay, subId: sub?.id, amount: money(i.amount), utr: i.utr.trim(), remarks: i.remarks.trim() || i.pay || sub!.name };
+  return payer(s, i.accountId, f.companyId) || { date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Expense', staffPay: i.pay, amount: money(i.amount), utr: i.utr.trim(), remarks: i.remarks.trim() || i.pay };
 }
 
 export interface PayBackInput {

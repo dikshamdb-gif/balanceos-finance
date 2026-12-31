@@ -7,7 +7,6 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
-import { withSub, withoutSub } from '../lib/subfolders';
 import { invoiceFields } from '../lib/receipts';
 import { claimLeft, entriesOf, hidePay, isStaff, withSalary } from '../lib/staff';
 import { extraEntry, payBackEntries, salaryEntries, staffEditProblem, staffRemoval, type ExtraInput, type PayBackInput, type SalaryInput } from '../lib/staffPay';
@@ -126,8 +125,6 @@ export interface TransactionPatch {
   /** Expense in an employee's folder only: what the pay was for, or '' for none. Left out, it stays. */
   staffPay?: StaffPay | '';
   staffMonth?: string;
-  /** Expense in an employee's folder only: a sub-folder added by name, or '' for none. Left out, it stays. */
-  subId?: string;
 }
 
 export type InvoiceDraft = Omit<Invoice, 'id' | 'paidAmount' | 'status' | 'seq'>;
@@ -183,9 +180,6 @@ interface FinanceContextValue {
   paySalaries: (input: SalaryInput) => boolean;
   addStaffPay: (input: ExtraInput) => boolean;
   payBack: (input: PayBackInput) => boolean;
-  /** Adds a sub-folder to an employee, or renames the one with this id. */
-  saveSub: (folderId: string, name: string, id?: string) => boolean;
-  removeSub: (folderId: string, id: string) => boolean;
   setSalary: (folderId: string, step: { from: string; amount: number; note: string }) => boolean;
   removeSalaryStep: (folderId: string, from: string) => boolean;
   addIncome: (input: IncomeInput) => boolean;
@@ -957,21 +951,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, some ? `${i.rows.length} salaries saved` : 'Salary saved');
   };
   const addStaffPay = (i: ExtraInput) =>
-    change(i.pay ? 'employeeLoans' : 'transactions', (s) => {
+    change('employeeLoans', (s) => {
       const t = extraEntry(s, i);
-      return typeof t === 'string' ? t : audit(addTxns(s, [t]), 'Employees', i.pay ? `${i.pay} paid` : 'Expense added', `${t.party}, from ${accountName(s, i.accountId)}.`);
-    }, i.pay ? `${i.pay} saved` : 'Expense saved');
-  const putFolder = (s: AppState, next: FolderItem | string, what: string) => (typeof next === 'string' ? next : audit({ ...s, folders: s.folders.map((f) => (f.id === next.id ? next : f)) }, 'Folders', what, next.name));
-  const saveSub = (folderId: string, name: string, id?: string) =>
-    change('transactions', (s) => {
-      const f = s.folders.find((x) => x.id === folderId);
-      return f ? putFolder(s, withSub(f, name, id || uid('sub')), id ? 'Sub-folder renamed' : 'Sub-folder added') : 'That folder no longer exists';
-    }, id ? 'Sub-folder saved' : 'Sub-folder created');
-  const removeSub = (folderId: string, id: string) =>
-    change('transactions', (s) => {
-      const f = s.folders.find((x) => x.id === folderId);
-      return f ? putFolder(s, withoutSub(f, id, s.transactions), 'Sub-folder deleted') : 'That folder no longer exists';
-    }, 'Sub-folder deleted', 'info');
+      return typeof t === 'string' ? t : audit(addTxns(s, [t]), 'Employees', `${i.pay} paid`, `${t.party}, from ${accountName(s, i.accountId)}.`);
+    }, `${i.pay} saved`);
   const payBack = (i: PayBackInput) =>
     change('transactions', (s) => {
       const items = payBackEntries(s, i);
@@ -1172,7 +1155,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         accountId: t.paidById ? '' : p.accountId,
         toAccountId,
         staffPay,
-        subId: t.type === 'Expense' && !t.paidById && !staffPay ? s.folders.find((f) => f.id === folderId)?.subs?.find((x) => x.id === (p.subId ?? t.subId))?.id : undefined,
         staffMonth: staffPay === 'Salary' ? p.staffMonth || t.staffMonth : t.type === 'Expense' ? undefined : t.staffMonth,
         amount,
         utr: p.utr.trim(),
@@ -1835,8 +1817,6 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deletePartner,
         addFolder,
         updateFolder,
-        saveSub,
-        removeSub,
         deleteFolder,
         addTag,
         updateTag,
