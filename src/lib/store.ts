@@ -20,7 +20,7 @@ export const COLLECTIONS = [
 ] as const;
 export type CollectionName = (typeof COLLECTIONS)[number];
 
-export const SETTINGS = ['organization', 'invoiceSettings', 'withdrawalPolicy'] as const;
+export const SETTINGS = ['organization', 'invoiceSettings', 'withdrawalPolicy', 'loanPolicy'] as const;
 
 /** Worked out by derive(); never written to storage. */
 const DERIVED: Partial<Record<CollectionName, string[]>> = {

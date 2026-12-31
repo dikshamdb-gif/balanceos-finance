@@ -40,6 +40,7 @@ When a module is called final, hand over its screens in a form Figma can import 
 - Layout follows the owner's wireframe: four cards, then tabs (All Transactions, Salary, Employee Loan, Borrow, Reimbursement), then one table. The cards belong to the open tab: a loan shows active, given, recovered and outstanding, and each entry shows the balance left after it. A cleared balance shows zero; the record stays. Add Subfolder adds a tab, for example Travel, which counts as a normal expense.
 - Add Entry opens one popup; its fields follow the Entry Type. In a new transaction, typing the employee's name lists "Rohan – Salary" and so on and opens the same popup.
 - A reimbursement, loan or borrowing stays open until it is fully paid back.
+- Employee Loan and Lend are separate tabs with separate records. Settings, Loan Policy has a switch: on (the default), an employee can only get an Employee Loan and choosing one while lending shows an alert; off, both are allowed.
 - Not included: PF, ESI, salary TDS, payslips.
 
 ## 2. Reimbursement (paid by employee)

@@ -299,6 +299,11 @@ export interface PartnerProfile {
   seq?: number;
 }
 
+export interface LoanPolicy {
+  /** Employees get an Employee Loan only; lending to them in Borrow & Lend is refused. */
+  employeeLoanOnly: boolean;
+}
+
 export interface WithdrawalPolicy {
   globalMonthlyLimit: number;
   overLimitAlertGate: boolean;
@@ -439,6 +444,7 @@ export interface AppState {
   employeeLoans: EmployeeLoan[];
   partners: PartnerProfile[];
   withdrawalPolicy: WithdrawalPolicy;
+  loanPolicy: LoanPolicy;
   withdrawals: PartnerWithdrawal[];
   tags: TagItem[];
   folders: FolderItem[];

@@ -5,19 +5,20 @@
 import type { AppState, FolderItem, SubFolder, Transaction } from '../types/finance';
 import { round2 } from './ledger';
 import { loanLeft } from './loanMath';
-import { isStaff, loansOf, standing, tabOf } from './staff';
+import { facilitiesOf, isStaff, loansOf, standing, tabOf } from './staff';
 import { same } from './parties';
 
-export type Usual = 'salary' | 'loan' | 'borrow' | 'claim';
+export type Usual = 'salary' | 'loan' | 'lend' | 'borrow' | 'claim';
 export const USUAL: Array<{ id: Usual; name: string }> = [
   { id: 'salary', name: 'Salary' },
   { id: 'loan', name: 'Employee Loan' },
+  { id: 'lend', name: 'Lend' },
   { id: 'borrow', name: 'Borrow' },
   { id: 'claim', name: 'Reimbursement' },
 ];
-export type EntryKind = 'salary' | 'bonus' | 'compensation' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'borrow' | 'borrow-back' | 'own';
+export type EntryKind = 'salary' | 'bonus' | 'compensation' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'lend' | 'lend-back' | 'borrow' | 'borrow-back' | 'own';
 export type Need = 'employeeLoans' | 'transactions' | 'borrowLend';
-export const NEEDS: Record<EntryKind, Need> = { salary: 'employeeLoans', bonus: 'employeeLoans', compensation: 'employeeLoans', loan: 'employeeLoans', 'loan-back': 'employeeLoans', claim: 'transactions', payback: 'transactions', own: 'transactions', borrow: 'borrowLend', 'borrow-back': 'borrowLend' };
+export const NEEDS: Record<EntryKind, Need> = { salary: 'employeeLoans', bonus: 'employeeLoans', compensation: 'employeeLoans', loan: 'employeeLoans', 'loan-back': 'employeeLoans', claim: 'transactions', payback: 'transactions', own: 'transactions', lend: 'borrowLend', 'lend-back': 'borrowLend', borrow: 'borrowLend', 'borrow-back': 'borrowLend' };
 
 /** One line in a name search: "Rohan – Salary". */
 export interface SubChoice {
@@ -28,7 +29,7 @@ export interface SubChoice {
   open?: number;
 }
 
-type Books = Pick<AppState, 'folders' | 'tags' | 'transactions' | 'employeeLoans' | 'facilities'>;
+type Books = Pick<AppState, 'folders' | 'tags' | 'transactions' | 'employeeLoans' | 'facilities' | 'loanPolicy'>;
 
 export const subOf = (folders: FolderItem[], t: Pick<Transaction, 'folderId' | 'subId'>): SubFolder | undefined => (t.subId ? folders.find((f) => f.id === t.folderId)?.subs?.find((x) => x.id === t.subId) : undefined);
 
@@ -51,12 +52,15 @@ export function subChoices(s: Books, f: FolderItem, dir: 'in' | 'out' | 'any', c
   if (!isStaff(s, f)) return [];
   const now = standing(s, f);
   const lent = round2(loansOf(s, f).reduce((n, l) => n + loanLeft(l), 0));
+  const out = round2(facilitiesOf(s, f, 'Lending').reduce((n, x) => n + loanLeft(x), 0));
   const rows: Array<SubChoice & { dir: 'in' | 'out'; off?: boolean }> = [
     { kind: 'salary', label: 'Salary', dir: 'out' },
     { kind: 'bonus', label: 'Bonus', dir: 'out' },
     { kind: 'compensation', label: 'Compensation', dir: 'out' },
     { kind: 'loan', label: 'Employee Loan', dir: 'out' },
     { kind: 'loan-back', label: 'Loan Returned', open: lent, dir: 'in', off: !lent },
+    { kind: 'lend', label: 'Lend', dir: 'out', off: s.loanPolicy.employeeLoanOnly },
+    { kind: 'lend-back', label: 'Lend Returned', open: out, dir: 'in', off: !out },
     { kind: 'borrow', label: 'Borrow', dir: 'in' },
     { kind: 'borrow-back', label: 'Return Borrowed', open: now.borrowed, dir: 'out', off: !now.borrowed },
     { kind: 'claim', label: 'Reimbursement', dir: 'out' },

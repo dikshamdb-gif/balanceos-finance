@@ -638,6 +638,7 @@ export const INITIAL_STATE: AppState = linkFolders(derive({
     partner(2, 'part-priya', PRIYA, 'priya@madbrains.in', 'Partner'),
     partner(3, 'part-kabir', KABIR, 'kabir@madbrains.in', 'Partner'),
   ],
+  loanPolicy: { employeeLoanOnly: true },
   withdrawalPolicy: { globalMonthlyLimit: 100000, overLimitAlertGate: true, requireFounderApproval: true, pausePayoutOnOverLimit: true, nearLimitAlert80: true },
   withdrawals: transactions
     .filter((t) => t.type === 'Partner Withdraw')

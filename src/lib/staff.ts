@@ -15,6 +15,12 @@ export const isStaff = (s: Pick<AppState, 'tags' | 'employeeLoans'>, f: FolderIt
   return Boolean((tag && f.tagId === tag) || f.salaries?.length || s.employeeLoans.some((l) => l.companyId === f.companyId && same(l.employeeName, f.name)));
 };
 
+/** An employee gets an Employee Loan, not a lending, while Settings say so. Returns why lending is refused. */
+export function lendRefusal(s: Pick<AppState, 'folders' | 'tags' | 'employeeLoans' | 'loanPolicy'>, name: string, companyId: string): string {
+  const f = s.loanPolicy.employeeLoanOnly ? s.folders.find((x) => x.companyId === companyId && same(x.name, name)) : undefined;
+  return f && isStaff(s, f) ? `${f.name} is an employee, so give an Employee Loan. Lending to employees is off in Settings, Loan Policy.` : '';
+}
+
 /* ---------- Salary ---------- */
 
 /** The monthly salary for a month. A change never reaches the months before it. */
@@ -77,12 +83,13 @@ export const claimsOf = (list: Transaction[], folderId?: string): Claim[] =>
 
 /* ---------- The folder ---------- */
 
-export type StaffTab = 'all' | 'salary' | 'extra' | 'loan' | 'borrow' | 'claim';
+export type StaffTab = 'all' | 'salary' | 'extra' | 'loan' | 'lend' | 'borrow' | 'claim';
 /** The tab an entry belongs to. 'all' is for entries nobody has sorted yet. */
 export function tabOf(t: Transaction): StaffTab {
   if (t.paidById || t.type === 'Reimbursement') return 'claim';
   if (t.staffPay) return t.staffPay === 'Salary' ? 'salary' : 'extra';
-  if (t.type === 'Employee Loan' || t.type === 'Lend') return 'loan';
+  if (t.type === 'Employee Loan') return 'loan';
+  if (t.type === 'Lend') return 'lend';
   if (t.type === 'Borrow') return 'borrow';
   return 'all';
 }

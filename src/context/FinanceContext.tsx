@@ -9,7 +9,7 @@ import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
 import { withSub, withoutSub } from '../lib/subfolders';
 import { invoiceFields } from '../lib/receipts';
-import { claimLeft, entriesOf, hidePay, isStaff, withSalary } from '../lib/staff';
+import { claimLeft, entriesOf, hidePay, isStaff, lendRefusal, withSalary } from '../lib/staff';
 import { type Proof, extraEntry, payBackEntries, salaryEntries, staffEditProblem, staffRemoval, type ExtraInput, type PayBackInput, type SalaryInput } from '../lib/staffPay';
 import { barredRole, drawRefusal, dropPartners, hasWaiting, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
@@ -35,6 +35,7 @@ import type {
   TagItem,
   Transaction,
   UserItem,
+  LoanPolicy,
   WithdrawalPolicy,
 } from '../types/finance';
 import { findFolder, folderInUse, linkFolders, same, tagFor, type PartyKind } from '../lib/parties';
@@ -242,6 +243,7 @@ interface FinanceContextValue {
   updateCompany: (id: string, patch: Partial<Omit<Company, 'id'>>) => boolean;
   deleteCompany: (id: string) => boolean;
   /** `roles` says, by role id, which roles may withdraw from now on; roles left out stay as they are. */
+  updateLoanPolicy: (policy: LoanPolicy) => boolean;
   updateWithdrawalPolicy: (policy: WithdrawalPolicy, roles?: Record<string, boolean>) => boolean;
   inviteUser: (user: Omit<UserItem, 'id' | 'status' | 'twoFactorEnabled'>) => boolean;
   updateUser: (id: string, patch: Partial<Pick<UserItem, 'role' | 'companyScope' | 'name' | 'phone' | 'status'>>) => boolean;
@@ -289,6 +291,7 @@ function fromStored(data: Record<string, unknown[]> | Record<string, unknown>, d
     organization: { ...EMPTY_ORG, ...settings.organization },
     invoiceSettings: { prefix: 'INV-', nextSequence: 1, defaultPaymentTermsDays: 15, ...settings.invoiceSettings },
     withdrawalPolicy: { ...INITIAL_STATE.withdrawalPolicy, ...settings.withdrawalPolicy },
+    loanPolicy: { ...INITIAL_STATE.loanPolicy, ...settings.loanPolicy },
   } as unknown as AppState;
   return withDevice(linkFolders(derive(s)), device);
 }
@@ -553,6 +556,8 @@ function applyCategory(s: AppState, l: BankLine, c: BankChoice): string | { base
   const [from, to] = k.dir === 'out' ? [l.accountId, c.target] : [c.target, l.accountId];
   const [lender, borrower] = k.dir === 'out' ? [l.companyId, other?.companyId] : [other?.companyId || l.companyId, l.companyId];
   if (inter && lender === borrower) return 'Choose an account of another company';
+  const no = c.kind === 'lend-new' && lendRefusal(s, party, l.companyId);
+  if (no) return no;
   const [base, folderId] = inter ? [s, undefined] : withFolder(s, party, l.companyId);
   const name = inter ? `${nameOf(lender)} → ${nameOf(borrower)}` : party;
   const id = uid('fac');
@@ -1393,6 +1398,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (inter && (!i.toCompanyId || i.toCompanyId === i.companyId)) return 'Choose two different companies';
       if (inter && (!i.toAccountId || i.toAccountId === i.accountId)) return 'Choose two different accounts';
       if (!inter && !i.partyName.trim()) return 'Enter who this is with';
+      const no = i.nature === 'Lending' && lendRefusal(s, i.partyName, i.companyId);
+      if (no) return no;
       const id = uid('fac');
       const code = nextCode(s.facilities.map((f) => f.code), 'BL-', 3);
       const type = i.nature === 'Borrowing' ? 'Borrow' : i.nature === 'Lending' ? 'Lend' : 'Inter-Company';
@@ -1443,7 +1450,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     change('borrowLend', (s) => {
       const f = s.facilities.find((x) => x.id === id);
       if (!f) return 'That record no longer exists';
-      const [base, folderId] = f.nature === 'Inter-Company' ? [s, undefined] : withFolder(s, p.partyName, s.accounts.find((a) => a.id === p.accountId)?.companyId || f.companyId);
+      const home = s.accounts.find((a) => a.id === p.accountId)?.companyId || f.companyId;
+      // A lending made before the rule can still be corrected, but not moved to an employee.
+      const no = f.nature === 'Lending' && (!same(p.partyName, f.partyName) || home !== f.companyId) && lendRefusal(s, p.partyName, home);
+      if (no) return no;
+      const [base, folderId] = f.nature === 'Inter-Company' ? [s, undefined] : withFolder(s, p.partyName, home);
       const next = editFacility(base, id, p, folderId);
       return typeof next === 'string' ? next : audit(next, 'Borrow & Lend', 'Record edited', `${f.code} (${f.partyName}): ${formatINR(f.principalAmount)} → ${formatINR(p.principalAmount)}.`);
     }, 'Changes saved and balance updated');
@@ -1687,6 +1698,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (used) return 'This company has accounts or entries, so it can not be deleted';
       return audit({ ...s, companies: s.companies.filter((c) => c.id !== id) }, 'Settings', 'Company deleted', s.companies.find((c) => c.id === id)?.name || '');
     }, 'Company deleted', 'info');
+  const updateLoanPolicy = (p: LoanPolicy) =>
+    change('settings', (s) => audit({ ...s, loanPolicy: p }, 'Settings', 'Loan policy updated', p.employeeLoanOnly ? 'Employees get an Employee Loan only.' : 'Employees can be given an Employee Loan or a lending.'), 'Loan policy saved');
   const updateWithdrawalPolicy = (p: WithdrawalPolicy, picks: Record<string, boolean> = {}) =>
     change('settings', (s) => {
       if (!(p.globalMonthlyLimit > 0)) return 'Enter a monthly limit above zero';
@@ -1848,6 +1861,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addCompany,
         updateCompany,
         deleteCompany,
+        updateLoanPolicy,
         updateWithdrawalPolicy,
         inviteUser,
         updateUser,

@@ -17,9 +17,9 @@ export interface Book {
 }
 type Books = Pick<AppState, 'transactions' | 'employeeLoans' | 'facilities'>;
 
-export function bookOf(s: Books, f: FolderItem, kind: 'loan' | 'borrow' | 'claim'): Book {
+export function bookOf(s: Books, f: FolderItem, kind: 'loan' | 'lend' | 'borrow' | 'claim'): Book {
   const claims = kind === 'claim' ? claimsOf(s.transactions, f.id) : [];
-  const loans = kind === 'claim' ? [] : kind === 'loan' ? [...loansOf(s, f), ...facilitiesOf(s, f, 'Lending')] : facilitiesOf(s, f, 'Borrowing');
+  const loans = kind === 'claim' ? [] : kind === 'loan' ? loansOf(s, f) : facilitiesOf(s, f, kind === 'lend' ? 'Lending' : 'Borrowing');
   const rows = [...loans.map((l) => ({ id: l.id, total: loanTotal(l), left: loanLeft(l) })), ...claims.map((c) => ({ id: c.t.id, total: c.t.amount, left: c.left }))];
   const sum = (list: number[]) => list.reduce((n, x) => round2(n + x), 0);
   const total = new Map(rows.map((r) => [r.id, r.total]));

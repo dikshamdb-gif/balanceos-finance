@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_STATE } from '../src/data/seedData';
 import { bookOf } from '../src/lib/folderBook';
 import { derive } from '../src/lib/ledger';
+import { lendRefusal } from '../src/lib/staff';
+import { subChoices } from '../src/lib/subfolders';
 import { payBackEntries } from '../src/lib/staffPay';
 import type { AppState, BorrowLendFacility, Transaction } from '../src/types/finance';
 
@@ -31,5 +33,23 @@ describe('the record of an employee', () => {
     const next = derive({ ...S, transactions: [...list.map((t, i): Transaction => ({ ...t, id: `n${i}`, txnCode: `N${i}`, updatedBy: 'x' })), ...S.transactions] });
     const b = bookOf(next, rohan, 'claim');
     expect([b.active, b.given, b.back, b.left, b.after.get('n0')]).toEqual([0, 2400, 2400, 0, 0]);
+  });
+});
+
+describe('employee loan and lend', () => {
+  const off: AppState = { ...S, loanPolicy: { employeeLoanOnly: false } };
+  it('refuses to lend to an employee only while the setting is on', () => {
+    expect(lendRefusal(S, ' rohan verma ', rohan.companyId)).toMatch(/is an employee/);
+    expect([lendRefusal(off, 'Rohan Verma', rohan.companyId), lendRefusal(S, 'Apex Creative Labs LLP', rohan.companyId), lendRefusal(S, '', rohan.companyId)]).toEqual(['', '', '']);
+  });
+  it('offers Lend only when it is allowed', () => {
+    const kinds = (s: AppState) => subChoices(s, rohan, 'any', () => true).map((c) => c.kind);
+    expect([kinds(S).includes('lend'), kinds(off).includes('lend')]).toEqual([false, true]);
+  });
+  it('keeps the two records apart', () => {
+    const s = borrow(0, [5000]);
+    const lent = derive({ ...s, facilities: s.facilities.map((f) => (f.id === 'b1' ? { ...f, nature: 'Lending' as const } : f)), transactions: s.transactions.map((t) => (t.facilityId === 'b1' ? { ...t, type: 'Lend' as const } : t)) });
+    expect([bookOf(lent, rohan, 'loan').left, bookOf(lent, rohan, 'lend').left, bookOf(lent, rohan, 'borrow').left]).toEqual([60000, 15000, 0]);
+    expect(subChoices(lent, rohan, 'in', () => true).find((c) => c.kind === 'lend-back')?.open).toBe(15000);
   });
 });

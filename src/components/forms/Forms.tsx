@@ -5,12 +5,13 @@ import { useFinance } from '../../context/FinanceContext';
 import { addMonths } from '../../lib/ledger';
 import { interestAfter, interestFor, loanInterest, loanLeft } from '../../lib/loanMath';
 import { drawable } from '../../lib/partners';
-import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan } from '../../types/finance';
-import { same } from '../../lib/parties';
-import { firstDeduction } from '../../lib/staff';
+import type { BorrowLendFacility, BorrowLendNature, EmployeeLoan, FolderItem } from '../../types/finance';
+import { findFolder, same } from '../../lib/parties';
+import { firstDeduction, lendRefusal } from '../../lib/staff';
 import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel, monthsBetween, shiftMonth, todayISO } from '../../utils/format';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
-import { AccountOptions, AttachmentField, Field, FormFoot, Section, linkBtn, type Attachment } from '../ui/Kit';
+import { AccountOptions, AttachmentField, Field, FormFoot, Section, linkBtn, plainBtn, type Attachment } from '../ui/Kit';
+import { StaffDialog } from './StaffDialog';
 
 /** `tabs` is set on the full-page New Transaction screen; without it the form sits in a dialog or its own page. */
 export interface FormProps {
@@ -225,7 +226,8 @@ const ownEmi = (emi: number, amount: number, months: number) => (emi && Math.abs
 
 /** A borrowing, lending or inter-company advance: new, or `facility` to correct one. */
 export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; facility?: BorrowLendFacility; swap?: React.ReactNode; start?: { name: string; companyId: string } }> = ({ onDone, onCancel, nature, facility: old, tabs, swap, start }) => {
-  const { state, createFacility, updateFacility } = useFinance();
+  const { state, can, createFacility, updateFacility } = useFinance();
+  const [loanFor, setLoanFor] = useState<FolderItem | undefined>();
   const { ensure } = useParties();
   const chosen = useStartCompany();
   const accountFor = useAccountFor();
@@ -248,6 +250,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
   const maturity = !f.date ? '' : old && f.date === old.disbursementDate && months === old.tenureMonths ? old.maturityDate : addMonths(f.date, months);
   const cost = readInterest(f, num(f.amount), months, old);
   const autoEmi = Math.round((num(f.amount) + (cost.interestAmount || 0)) / months);
+  const staff = nature === 'Lending' && !(old && same(old.partyName, f.party) && old.companyId === home) && lendRefusal(state, f.party, home) ? findFolder(state.folders, f.party, home) : undefined;
   const field = {
     amount: (label: string) => (
       <Field label={label}>
@@ -277,6 +280,7 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
     ),
   };
   return (
+    <>
     <form
       className={shell(true)}
       onSubmit={async (e) => {
@@ -384,6 +388,19 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
                 </Field>
               )}
             </div>
+            {staff && (
+              <div role="alert" className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3">
+                <div className="text-[13px] text-[#991b1b]">
+                  <p className="font-semibold">{staff.name} is an employee. You can not lend here.</p>
+                  <p className="mt-0.5 text-[12px]">Give an Employee Loan instead. Lending to employees can be allowed in Settings, Loan Policy.</p>
+                </div>
+                {can('employeeLoans') && (
+                  <button type="button" onClick={() => setLoanFor(staff)} className={plainBtn}>
+                    Give Employee Loan
+                  </button>
+                )}
+              </div>
+            )}
           </Section>
           <Section title={nature === 'Borrowing' ? '2. Sanctioned Amount, Fee & EMI Terms' : '2. Amount, Interest & Expected Return Date'}>
             <div className="grid gap-4 sm:grid-cols-3">
@@ -410,6 +427,8 @@ export const FacilityForm: React.FC<FormProps & { nature: BorrowLendNature; faci
       <BalancePreview moves={nature === 'Borrowing' ? [] : [{ accountId: f.account, change: (old && old.accountId === f.account ? old.principalAmount : 0) - num(f.amount) }]} />
       <Foot page onCancel={onCancel} />
     </form>
+    <StaffDialog folder={loanFor} start={{ kind: 'loan' }} onClose={() => setLoanFor(undefined)} onSaved={onDone} />
+    </>
   );
 };
 

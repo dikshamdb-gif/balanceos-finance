@@ -20,6 +20,7 @@ const EMPTY: Record<string, string> = {
   all: 'Salary, loans and everything else for this person will show here.',
   salary: 'No salary or bonus is recorded yet.',
   loan: 'No loan was given to this person.',
+  lend: 'Nothing was lent to this person.',
   borrow: 'Nothing was borrowed from this person.',
   claim: 'They have not bought anything for the company with their own money.',
 };
@@ -31,7 +32,7 @@ const what = (t: Transaction): string => {
   if (t.staffPay) return t.staffPay;
   if (t.type === 'Employee Loan') return t.loanAction === 'recovery' ? 'Loan Recovery' : 'Loan Given';
   if (t.type === 'Borrow') return t.facilityAction === 'event' ? 'Borrow Returned' : 'Borrow';
-  if (t.type === 'Lend') return t.facilityAction === 'event' ? 'Loan Recovery' : 'Loan Given';
+  if (t.type === 'Lend') return t.facilityAction === 'event' ? 'Lend Returned' : 'Lend';
   return t.type === 'Expense' ? 'Not sorted' : t.type;
 };
 
@@ -88,7 +89,10 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
   const [raising, setRaising] = useState(false);
   const seesPay = can('employeeLoans');
   const own = folder.subs?.find((x) => x.id === picked);
-  const tabs = [{ id: 'all', name: 'All Transactions' }, ...USUAL.filter((x) => seesPay || !PAY.includes(x.id)), ...(folder.subs || [])];
+  const lent = facilitiesOf(state, folder, 'Lending');
+  // Lending has its own place, shown when it is allowed or was used before.
+  const lends = !state.loanPolicy.employeeLoanOnly || lent.length > 0;
+  const tabs = [{ id: 'all', name: 'All Transactions' }, ...USUAL.filter((x) => (seesPay || !PAY.includes(x.id)) && (x.id !== 'lend' || lends)), ...(folder.subs || [])];
   const tab = tabs.find((x) => x.id === picked) || tabs[0];
 
   const say = (t: Transaction) => subOf([folder], t)?.name || what(t);
@@ -108,9 +112,9 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
   /** The loans behind the entries of this tab, with what is left of each. */
   const records =
     tab.id === 'loan'
-      ? [...loansOf(state, folder).map((l) => ({ id: l.id, code: l.code, left: loanLeft(l), page: 'employee-loans' as const })), ...facilitiesOf(state, folder, 'Lending').map((x) => ({ id: x.id, code: x.code, left: loanLeft(x), page: 'borrow-lend' as const }))]
-      : tab.id === 'borrow'
-        ? facilitiesOf(state, folder, 'Borrowing').map((x) => ({ id: x.id, code: x.code, left: loanLeft(x), page: 'borrow-lend' as const }))
+      ? loansOf(state, folder).map((l) => ({ id: l.id, code: l.code, left: loanLeft(l), page: 'employee-loans' as const }))
+      : tab.id === 'borrow' || tab.id === 'lend'
+        ? (tab.id === 'lend' ? lent : facilitiesOf(state, folder, 'Borrowing')).map((x) => ({ id: x.id, code: x.code, left: loanLeft(x), page: 'borrow-lend' as const }))
         : [];
   const claims = tab.id === 'claim';
 
@@ -119,9 +123,10 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
   const RED = 'text-[#b91c1c]';
   const GREEN = 'text-[#15803d]';
   const loan = bookOf(state, folder, 'loan');
+  const lend = bookOf(state, folder, 'lend');
   const borrow = bookOf(state, folder, 'borrow');
   const claim = bookOf(state, folder, 'claim');
-  const book = tab.id === 'loan' ? loan : tab.id === 'borrow' ? borrow : claims ? claim : undefined;
+  const book = tab.id === 'loan' ? loan : tab.id === 'lend' ? lend : tab.id === 'borrow' ? borrow : claims ? claim : undefined;
   const past = (n: number) => (n ? `${n} closed` : undefined);
   const extra = (n: number) => (n > 0 ? `With ${formatINR(n)} interest` : undefined);
   const owed = (b: typeof loan, text: string) => (b.left > 0 ? text : b.given > 0 ? 'Clear' : undefined);
@@ -135,6 +140,13 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
           { label: 'Recovered', value: formatINR(loan.back), color: GREEN },
           { label: 'Outstanding', value: formatINR(loan.left), note: owed(loan, `${who} has to return`) },
         ]
+      : tab.id === 'lend'
+        ? [
+            { label: 'Active Lendings', value: String(lend.active), note: past(lend.closed) },
+            { label: 'Total Lent', value: formatINR(lend.given), note: extra(lend.interest), color: RED },
+            { label: 'Returned', value: formatINR(lend.back), color: GREEN },
+            { label: 'Outstanding', value: formatINR(lend.left), note: owed(lend, `${who} has to return`) },
+          ]
       : tab.id === 'borrow'
         ? [
             { label: 'Active Borrowings', value: String(borrow.active), note: past(borrow.closed) },
@@ -169,6 +181,7 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
                         { label: 'Loan Outstanding', value: formatINR(loan.left), note: both(loan, 'Given', 'Recovered') },
                       ]
                     : []),
+                  ...(lends ? [{ label: 'Lend Outstanding', value: formatINR(lend.left), note: both(lend, 'Lent', 'Returned') }] : []),
                   { label: 'Borrow Balance', value: formatINR(borrow.left), note: both(borrow, 'Taken', 'Returned') },
                   { label: 'Reimbursement to Pay', value: formatINR(claim.left), note: both(claim, 'Spent', 'Paid') },
                 ];
@@ -207,7 +220,7 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
         <RowMenu label="More actions" items={[{ label: 'Edit', onClick: onEdit }, seesPay && { label: 'Change Salary', onClick: () => setRaising(true) }, { label: folder.left ? 'Mark as Working' : 'Mark as Left', onClick: () => void toggleLeft() }, { label: 'Delete', danger: true, onClick: onDelete }]} />
       </PageHead>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-4 ${figures.length > 4 ? 'md:grid-cols-3 xl:grid-cols-5' : 'lg:grid-cols-4'}`}>
         {figures.map((x) => (
           <Tile key={x.label} {...x} />
         ))}

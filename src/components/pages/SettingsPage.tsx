@@ -10,10 +10,11 @@ import { Icon } from '../ui/Icon';
 import { EmptyState, Field, FilterSelect, FormFoot, PageHead, Pager, PagedTable, SearchBox, Table, Toggle, Two, card, linkBtn, plainBtn, primaryBtn, rowBtn, useConfirm, useExport, usePaged } from '../ui/Kit';
 import { Modal } from '../ui/Modal';
 
-type Tab = 'org' | 'withdraw' | 'users' | 'roles' | 'audit' | 'notifications';
+type Tab = 'org' | 'withdraw' | 'loans' | 'users' | 'roles' | 'audit' | 'notifications';
 const TABS: Array<[Tab, string]> = [
   ['org', 'Organization Profile'],
   ['withdraw', 'Withdrawal Policy'],
+  ['loans', 'Loan Policy'],
   ['users', 'Users & Access'],
   ['roles', 'Role Permissions'],
   ['audit', 'Audit Logs'],
@@ -101,7 +102,7 @@ const PersonForm: React.FC<{ user?: UserItem; onDone: () => void }> = ({ user, o
 };
 
 export const SettingsPage: React.FC = () => {
-  const { state, updateOrganization, deleteCompany, updateWithdrawalPolicy, removeUser, toggleRolePermission, addRole, deleteRole, toggleNotificationPref, pushToast } = useFinance();
+  const { state, updateOrganization, deleteCompany, updateLoanPolicy, updateWithdrawalPolicy, removeUser, toggleRolePermission, addRole, deleteRole, toggleNotificationPref, pushToast } = useFinance();
   const confirm = useConfirm();
   const exportCsv = useExport();
   const [tab, setTab] = useState<Tab>('org');
@@ -281,6 +282,22 @@ export const SettingsPage: React.FC = () => {
               </div>
             </div>
           </form>
+        )}
+
+        {tab === 'loans' && (
+          <section className={card}>
+            {head('Loan Policy', 'Employee loans and lendings are always kept apart, each with its own record.')}
+            <div className="space-y-4 p-6">
+              <div className="flex items-center justify-between gap-4 rounded-[8px] border border-[#e2e8f0] p-4">
+                <div>
+                  <p className="text-[13px] font-medium">Employees get an Employee Loan only</p>
+                  <p className="mt-0.5 text-[12px] text-[#475569]">{state.loanPolicy.employeeLoanOnly ? 'On: choosing an employee while lending shows an alert and is not saved.' : 'Off: an employee can be given a loan, or lent money with nothing cut from the salary.'}</p>
+                </div>
+                <Toggle label="Employees get an Employee Loan only" on={state.loanPolicy.employeeLoanOnly} onChange={() => updateLoanPolicy({ employeeLoanOnly: !state.loanPolicy.employeeLoanOnly })} />
+              </div>
+              <p className="text-[12px] text-[#475569]">Money already lent to an employee stays in their folder under Lend, and its return can still be recorded.</p>
+            </div>
+          </section>
         )}
 
         {tab === 'users' && (

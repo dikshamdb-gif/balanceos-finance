@@ -60,17 +60,20 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
 
   const loans = loansOf(state, folder).filter((l) => l.status === 'Active');
   const borrowed = facilitiesOf(state, folder, 'Borrowing').filter((x) => loanLeft(x) > 0);
+  const lent = facilitiesOf(state, folder, 'Lending').filter((x) => loanLeft(x) > 0);
   const claims = claimsOf(state.transactions, folder.id).filter((c) => c.left > 0);
   const owedClaims = round2(claims.reduce((n, c) => n + c.left, 0));
   const loan = loans.find((l) => l.id === f.target) || loans[0];
-  const debt = borrowed.find((x) => x.id === f.target) || borrowed[0];
+  /** The borrowing or lending being returned. */
+  const back = kind === 'borrow-back' ? borrowed : kind === 'lend-back' ? lent : [];
+  const debt = back.find((x) => x.id === f.target) || back[0];
   const claim = claims.find((c) => c.t.id === f.target);
 
   const full = salaryFor(folder, f.month);
   const paid = salaryPaid(state, folder.id, f.month);
   const usual = (x?: { installmentAmount: number } & Parameters<typeof loanLeft>[0]) => (x ? Math.min(loanLeft(x), x.installmentAmount || loanLeft(x)) : 0);
-  const left = kind === 'payback' ? (claim ? claim.left : owedClaims) : kind === 'loan-back' ? (loan ? loanLeft(loan) : 0) : kind === 'borrow-back' ? (debt ? loanLeft(debt) : 0) : 0;
-  const amount = amountTyped ?? text(kind === 'salary' ? Math.max(0, round2(full - paid)) : kind === 'payback' ? left : kind === 'loan-back' ? usual(loan) : kind === 'borrow-back' ? usual(debt) : 0);
+  const left = kind === 'payback' ? (claim ? claim.left : owedClaims) : kind === 'loan-back' ? (loan ? loanLeft(loan) : 0) : debt ? loanLeft(debt) : 0;
+  const amount = amountTyped ?? text(kind === 'salary' ? Math.max(0, round2(full - paid)) : kind === 'payback' ? left : kind === 'loan-back' ? usual(loan) : usual(debt));
   const n = num(amount);
   const emi = kind === 'salary' && loans.length ? emiTyped ?? text(Math.min(n || Infinity, emisFor(state, folder, f.month).reduce((sum, d) => round2(sum + d.amount), 0))) : '';
   const net = round2(n - num(emi) + (f.withClaims ? owedClaims : 0));
@@ -80,7 +83,7 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
   const from = f.from || next;
   const each = Math.ceil(n / months);
   const own = kind === 'claim';
-  const into = kind === 'loan-back' || kind === 'borrow';
+  const into = kind === 'loan-back' || kind === 'lend-back' || kind === 'borrow';
   const bank = state.accounts.find((a) => a.id === f.account)?.displayName || 'The account';
   const after = round2(left - n);
 
@@ -92,7 +95,7 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
     if (kind === 'own') return addStaffPay({ folderId: folder.id, subId: sub?.id, gstRate: num(f.gst), ...base });
     if (kind === 'payback') return payBack({ folderId: folder.id, claimId: claim?.t.id || '', ...base });
     if (kind === 'loan-back') return recordEmployeeLoanRecovery({ loanId: loan?.id || '', channel: 'NEFT Transfer', ...base });
-    if (kind === 'borrow-back') return recordFacilityEvent({ facilityId: debt?.id || '', ...base });
+    if (kind === 'borrow-back' || kind === 'lend-back') return recordFacilityEvent({ facilityId: debt?.id || '', ...base });
     if (kind === 'claim') {
       const party = await ensure(f.vendor, 'vendor', folder.companyId);
       return Boolean(party) && addExpenses(folder.companyId, '', [{ date: f.date, party: party!, amount: n, gstInclusive: num(f.gst) > 0, gstRate: num(f.gst), remarks: f.remarks, ...proof }], { employee: folder.name, approvedBy: f.approvedBy });
@@ -102,9 +105,9 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
         companyId: folder.companyId, employeeName: folder.name, department: '', principalAmount: n, interestRate: 0, interestAmount: 0, tenureMonths: months, installmentAmount: each, recoveryMode: 'Auto-Deduct via Monthly Payroll',
         disbursementAccountId: f.account, disbursementDate: f.date, deductFrom: from !== next ? from : undefined, expectedClosureDate: addMonths(f.date, months + monthsBetween(next, from)), purpose: f.remarks, alreadyDisbursed: false, utr: f.utr, ...proof,
       });
-    if (kind === 'borrow')
+    if (kind === 'borrow' || kind === 'lend')
       return createFacility({
-        nature: 'Borrowing', companyId: folder.companyId, partyName: folder.name, accountId: f.account, principalAmount: n, interestRate: 0, interestAmount: 0, tenureMonths: months, installmentAmount: Math.round(n / months), disbursementDate: f.date, maturityDate: addMonths(f.date, months), utr: f.utr, purpose: f.remarks, ...proof,
+        nature: kind === 'lend' ? 'Lending' : 'Borrowing', companyId: folder.companyId, partyName: folder.name, accountId: f.account, principalAmount: n, interestRate: 0, interestAmount: 0, tenureMonths: months, installmentAmount: Math.round(n / months), disbursementDate: f.date, maturityDate: addMonths(f.date, months), utr: f.utr, purpose: f.remarks, ...proof,
       });
     return false;
   };
@@ -137,6 +140,10 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
             ? ['Not an expense.', `${bank} pays ${formatINR(n)}.`, num(f.months) > 0 && `${formatINR(each)} a month from salary, ${formatMonthLabel(from)} to ${formatMonthLabel(shiftMonth(from, Math.ceil(n / each) - 1))}.`]
             : kind === 'borrow'
               ? ['Not income.', `${bank} receives ${formatINR(n)}.`, num(f.months) > 0 && f.date !== '' && `To be returned by ${formatDisplayDate(addMonths(f.date, months))}.`]
+              : kind === 'lend'
+                ? ['Not an expense.', `${bank} pays ${formatINR(n)}.`, 'Nothing is cut from the salary.', num(f.months) > 0 && f.date !== '' && `To be returned by ${formatDisplayDate(addMonths(f.date, months))}.`]
+              : kind === 'lend-back'
+                ? [`${bank} receives ${formatINR(n)}.`, after >= 0 && `${formatINR(after)} is left to come back.`]
               : kind === 'loan-back'
                 ? [`${bank} receives ${formatINR(n)}.`, after >= 0 && `${formatINR(after)} of the loan is left.`]
                 : kind === 'borrow-back'
@@ -237,14 +244,14 @@ const Form: React.FC<{ folder: FolderItem; start: StaffStart; onSaved: () => voi
             </Field>
           </>
         )}
-        {kind === 'borrow' && (
+        {(kind === 'borrow' || kind === 'lend') && (
           <Field label="Return In (Months) *">
             <input type="number" min="1" max="600" required placeholder="For example: 3" value={f.months} onChange={(e) => set({ months: e.target.value })} />
           </Field>
         )}
         {kind === 'payback' && claims.length > 1 && pickOne('For', claim?.t.id || '', [['', `Everything (${formatINR(owedClaims)})`], ...claims.map((c): [string, string] => [c.t.id, `${c.t.party}, ${formatDisplayDate(c.t.date)} (${formatINR(c.left)})`])])}
         {kind === 'loan-back' && loans.length > 1 && pickOne('Which Loan', loan.id, loans.map((l) => [l.id, `${l.code} (${formatINR(loanLeft(l))} left)`]))}
-        {kind === 'borrow-back' && borrowed.length > 1 && pickOne('Which Borrowing', debt.id, borrowed.map((x) => [x.id, `${x.code} (${formatINR(loanLeft(x))} left)`]))}
+        {back.length > 1 && pickOne(kind === 'lend-back' ? 'Which Lending' : 'Which Borrowing', debt.id, back.map((x) => [x.id, `${x.code} (${formatINR(loanLeft(x))} left)`]))}
         <Field label="Remarks" className="sm:col-span-2">
           <textarea rows={2} placeholder="Remarks here..." value={f.remarks} onChange={(e) => set({ remarks: e.target.value })} />
         </Field>
