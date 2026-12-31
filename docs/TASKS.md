@@ -37,7 +37,7 @@ When a module is called final, hand over its screens in a form Figma can import 
 - Salary with EMI: salary 50,000 and EMI 10,000 means the bank pays 40,000, the expense is 50,000 and the loan falls by 10,000.
 - Existing loans appear under Loan. Other old entries stay under All until sorted. No balance changes.
 - Folder totals match Dashboard and Banking.
-- Layout follows the owner's wireframe: six cards, then tabs (All Transactions, Salary, Employee Loan, Borrow, Reimbursement), then one table. Add Subfolder adds a tab, for example Travel, which counts as a normal expense.
+- Layout follows the owner's wireframe: four cards, then tabs (All Transactions, Salary, Employee Loan, Borrow, Reimbursement), then one table. The cards belong to the open tab: a loan shows active, given, recovered and outstanding, and each entry shows the balance left after it. A cleared balance shows zero; the record stays. Add Subfolder adds a tab, for example Travel, which counts as a normal expense.
 - Add Entry opens one popup; its fields follow the Entry Type. In a new transaction, typing the employee's name lists "Rohan – Salary" and so on and opens the same popup.
 - A reimbursement, loan or borrowing stays open until it is fully paid back.
 - Not included: PF, ESI, salary TDS, payslips.

@@ -4,6 +4,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { useKept } from '../../context/trail';
 import { cashLegs, inPeriod, round2 } from '../../lib/ledger';
 import { loanLeft } from '../../lib/loanMath';
+import { bookOf } from '../../lib/folderBook';
 import { claimLeft, entriesOf, facilitiesOf, loansOf, salaryFor, salaryPaid, standing } from '../../lib/staff';
 import { USUAL, placeOf, subOf, type EntryKind } from '../../lib/subfolders';
 import type { FolderItem, SubFolder, Transaction } from '../../types/finance';
@@ -34,12 +35,17 @@ const what = (t: Transaction): string => {
   return t.type === 'Expense' ? 'Not sorted' : t.type;
 };
 
-/** Six of these fit in one row, so the note goes under the figure. */
-const Tile: React.FC<{ label: string; value: string; note?: string; color?: string }> = ({ label, value, note, color = 'text-[#0f172a]' }) => (
+interface Figure {
+  label: string;
+  value: string;
+  note?: string;
+  color?: string;
+}
+const Tile: React.FC<Figure> = ({ label, value, note, color = 'text-[#0f172a]' }) => (
   <div className={`${card} min-w-0 p-4`}>
     <p className="truncate text-[12px] font-medium text-[#475569]">{label}</p>
     <p className={`mt-1 whitespace-nowrap text-[20px] font-semibold leading-[28px] tabular-nums ${color}`}>{value}</p>
-    {note && <p className="text-[11px] text-[#64748b]">{note}</p>}
+    <p className="min-h-[17px] text-[11px] text-[#64748b]">{note}</p>
   </div>
 );
 
@@ -90,13 +96,12 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
   const inTime = mine.filter((t) => inPeriod(t.date, period, periods.start));
   const q = find.trim().toLowerCase();
   const list = inTime.filter((t) => (tab.id === 'all' || placeOf(folder, t) === tab.id) && (!q || `${t.party} ${t.remarks} ${t.txnCode} ${t.amount} ${say(t)}`.toLowerCase().includes(q)));
-  const sum = (kind: string) => formatINR(round2(inTime.filter((t) => what(t) === kind).reduce((n, t) => n + t.amount, 0)));
+  const sum = (...kinds: string[]) => formatINR(round2(inTime.filter((t) => kinds.includes(what(t))).reduce((n, t) => n + t.amount, 0)));
 
   const now = standing(state, folder);
   const month = currentMonthISO();
   const salary = salaryFor(folder, month);
   const paidNow = salaryPaid(state, folder.id, month);
-  const open = (n: number) => (n > 0 ? `${formatINR(n)} left` : undefined);
   const unsorted = seesPay ? mine.filter((t) => say(t) === 'Not sorted').length : 0;
   const tag = state.tags.find((t) => t.id === folder.tagId);
   const co = state.companies.length > 1 && state.companies.find((c) => c.id === folder.companyId)?.name;
@@ -108,6 +113,65 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
         ? facilitiesOf(state, folder, 'Borrowing').map((x) => ({ id: x.id, code: x.code, left: loanLeft(x), page: 'borrow-lend' as const }))
         : [];
   const claims = tab.id === 'claim';
+
+  /* The figures above the tabs are those of the open subfolder. Balances are as of today, whatever month is chosen. */
+  const who = folder.name.trim().split(/\s+/)[0];
+  const RED = 'text-[#b91c1c]';
+  const GREEN = 'text-[#15803d]';
+  const loan = bookOf(state, folder, 'loan');
+  const borrow = bookOf(state, folder, 'borrow');
+  const claim = bookOf(state, folder, 'claim');
+  const book = tab.id === 'loan' ? loan : tab.id === 'borrow' ? borrow : claims ? claim : undefined;
+  const past = (n: number) => (n ? `${n} closed` : undefined);
+  const extra = (n: number) => (n > 0 ? `With ${formatINR(n)} interest` : undefined);
+  const owed = (b: typeof loan, text: string) => (b.left > 0 ? text : b.given > 0 ? 'Clear' : undefined);
+  const both = (b: typeof loan, gave: string, got: string) => (b.given > 0 ? `${gave} ${formatINR(b.given)} • ${got} ${formatINR(b.back)}` : undefined);
+  const thisMonth = folder.left || !salary ? undefined : `${formatMonthLabel(month)}: ${paidNow >= salary ? 'paid' : paidNow ? `${formatINR(round2(salary - paidNow))} left` : 'not paid'}`;
+  const figures: Figure[] =
+    tab.id === 'loan'
+      ? [
+          { label: 'Active Loans', value: String(loan.active), note: past(loan.closed) },
+          { label: 'Total Given', value: formatINR(loan.given), note: extra(loan.interest), color: RED },
+          { label: 'Recovered', value: formatINR(loan.back), color: GREEN },
+          { label: 'Outstanding', value: formatINR(loan.left), note: owed(loan, `${who} has to return`) },
+        ]
+      : tab.id === 'borrow'
+        ? [
+            { label: 'Active Borrowings', value: String(borrow.active), note: past(borrow.closed) },
+            { label: 'Total Borrowed', value: formatINR(borrow.given), note: extra(borrow.interest), color: GREEN },
+            { label: 'Returned', value: formatINR(borrow.back), color: RED },
+            { label: 'Balance', value: formatINR(borrow.left), note: owed(borrow, `We have to return to ${who}`) },
+          ]
+        : claims
+          ? [
+              { label: 'Open Claims', value: String(claim.active), note: past(claim.closed) },
+              { label: `Spent by ${who}`, value: formatINR(claim.given) },
+              { label: 'Paid Back', value: formatINR(claim.back), color: RED },
+              { label: 'To Pay', value: formatINR(claim.left), note: owed(claim, `We have to pay ${who}`) },
+            ]
+          : tab.id === 'salary'
+            ? [
+                { label: 'Monthly Salary', value: formatINR(salary), note: thisMonth },
+                { label: 'Salary Paid', value: sum('Salary'), color: RED },
+                { label: 'Bonus', value: sum('Bonus'), color: RED },
+                { label: 'Compensation', value: sum('Compensation'), color: RED },
+              ]
+            : own
+              ? [
+                  { label: 'Total Spent', value: formatINR(round2(inTime.filter((t) => placeOf(folder, t) === own.id).reduce((n, t) => n + t.amount, 0))), color: RED },
+                  { label: 'GST in It', value: formatINR(round2(inTime.filter((t) => placeOf(folder, t) === own.id).reduce((n, t) => n + (t.gstAmount || 0), 0))) },
+                  { label: 'Entries', value: String(inTime.filter((t) => placeOf(folder, t) === own.id).length) },
+                ]
+              : [
+                  ...(seesPay
+                    ? [
+                        { label: 'Salary Paid', value: sum('Salary'), note: thisMonth },
+                        { label: 'Loan Outstanding', value: formatINR(loan.left), note: both(loan, 'Given', 'Recovered') },
+                      ]
+                    : []),
+                  { label: 'Borrow Balance', value: formatINR(borrow.left), note: both(borrow, 'Taken', 'Returned') },
+                  { label: 'Reimbursement to Pay', value: formatINR(claim.left), note: both(claim, 'Spent', 'Paid') },
+                ];
 
   const toggleLeft = async () => {
     const owed = [now.owesUs && `they owe us ${formatINR(now.owesUs)}`, now.weOwe && `we owe them ${formatINR(now.weOwe)}`].filter(Boolean).join(' and ');
@@ -143,17 +207,10 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
         <RowMenu label="More actions" items={[{ label: 'Edit', onClick: onEdit }, seesPay && { label: 'Change Salary', onClick: () => setRaising(true) }, { label: folder.left ? 'Mark as Working' : 'Mark as Left', onClick: () => void toggleLeft() }, { label: 'Delete', danger: true, onClick: onDelete }]} />
       </PageHead>
 
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
-        {seesPay && (
-          <>
-            <Tile label="Salary" value={sum('Salary')} note={folder.left || !salary ? undefined : `${formatMonthLabel(month).slice(0, 3)} ${paidNow >= salary ? 'paid' : paidNow ? 'part paid' : 'not paid'}`} />
-            <Tile label="Loan Given" value={sum('Loan Given')} note={open(now.owesUs)} color="text-[#b91c1c]" />
-            <Tile label="Loan Recovered" value={sum('Loan Recovery')} color="text-[#15803d]" />
-          </>
-        )}
-        <Tile label="Borrowed" value={sum('Borrow')} note={open(now.borrowed)} color="text-[#15803d]" />
-        <Tile label="Borrow Returned" value={sum('Borrow Returned')} color="text-[#b91c1c]" />
-        <Tile label="Reimbursement" value={formatINR(now.claims)} note="To pay" />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {figures.map((x) => (
+          <Tile key={x.label} {...x} />
+        ))}
       </div>
 
       <UnderTabs label="Subfolders" value={tab.id} onChange={setTab} options={tabs.map((x) => ({ id: x.id, label: x.name }))} />
@@ -179,7 +236,7 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
           noun="entries"
           resetKey={[folder.id, tab.id, find, period].join('|')}
           className={card}
-          heads={['Transaction Date', 'Type', 'Paid Amount>', 'Inclusive GST>', 'GST Amount>', 'Narration / Notes', ...(claims ? ['Status'] : []), 'Attachments>', ...(claims ? ['Action>'] : [])]}
+          heads={['Transaction Date', 'Type', 'Paid Amount>', ...(book ? ['Balance Left>'] : ['Inclusive GST>', 'GST Amount>']), 'Narration / Notes', ...(claims ? ['Status'] : []), 'Attachments>', ...(claims ? ['Action>'] : [])]}
           empty={!list.length && <EmptyState title="No entries here" text={q || period !== 'all' ? 'Try another search or period.' : EMPTY[tab.id] || `Nothing is in ${tab.name} yet.`} />}
         >
           {list.map((t) => {
@@ -197,8 +254,14 @@ export const EmployeeFolder: React.FC<{ folder: FolderItem; onEdit: () => void; 
                   {way && (way === 'in' ? '+ ' : '− ')}
                   {formatINR(t.amount)}
                 </td>
-                <td className="text-right">{t.gstAmount ? `${t.gstRate}%` : '—'}</td>
-                <td className="whitespace-nowrap text-right">{t.gstAmount ? formatINR(t.gstAmount) : '—'}</td>
+                {book ? (
+                  <td className="whitespace-nowrap text-right font-medium">{book.after.has(t.id) ? formatINR(book.after.get(t.id)!) : '—'}</td>
+                ) : (
+                  <>
+                    <td className="text-right">{t.gstAmount ? `${t.gstRate}%` : '—'}</td>
+                    <td className="whitespace-nowrap text-right">{t.gstAmount ? formatINR(t.gstAmount) : '—'}</td>
+                  </>
+                )}
                 <td className="text-[#475569]">
                   {t.paidById && <span className="font-medium text-[#0f172a]">{t.party}. </span>}
                   {t.remarks}
