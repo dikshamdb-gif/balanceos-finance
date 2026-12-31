@@ -170,6 +170,10 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
   const company = f.account === t.accountId && !t.toAccountId ? t.companyId : state.accounts.find((a) => a.id === f.account)?.companyId || t.companyId;
   const cat = { value: c, onChange: setC, accountId: f.account, companyId: company, amount: Number(f.amount) || 0, dir: KINDS[c.kind].dir, name: 'Entry', books: typeof books === 'string' ? undefined : books, className: inputCls };
   const k = KINDS[c.kind];
+  const taxed = plain && (moved || !usd) && !(staff && pay.kind);
+  const gstShown = !c.invoiceId && (moved || !bill);
+  /** Half-width fields above the UTR. After an odd number it takes the free half, so no gap is left. */
+  const cells = 5 + [was === 'income' && !moved, staff, staff && pay.kind === 'Salary', two, moved && k.extra === 'months', taxed && gstShown, taxed && !buyer].filter(Boolean).length;
   const targetLabel = k.party === 'employee' ? 'Employee' : k.party ? 'Vendor / Party' : k.pick === 'partner' ? 'Partner' : k.pick === 'loan' ? 'Employee Loan' : k.pick === 'claim' ? 'What Is Paid Back' : k.pick === 'facility' ? 'Loan' : k.dir === 'in' ? 'From Account' : 'To Account';
   return (
     <form
@@ -228,20 +232,6 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             </select>
           </Field>
         )}
-        <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
-          <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
-        </Field>
-        {buyer ? (
-          <Field label="Paid By" hint="From their own money, so no account changed">
-            <input readOnly value={buyer.name} className="!bg-[#f8fafc]" />
-          </Field>
-        ) : (
-          <Field label={two ? 'From Account' : 'Account'}>
-            <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
-              <AccountOptions keep={t.accountId} company={two ? 'all' : t.companyId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
-            </select>
-          </Field>
-        )}
         {staff && (
           <Field label="Subfolder">
             <select
@@ -260,6 +250,20 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
                   {x.name}
                 </option>
               ))}
+            </select>
+          </Field>
+        )}
+        <Field label="Amount (₹)" hint={plain && Number(f.tds) > 0 ? 'After TDS' : !changed && t.interestComponent ? `Includes ${formatINR(t.interestComponent)} interest` : undefined}>
+          <input type="number" min={inv && Number(f.tds) > 0 ? 0 : 0.01} step="0.01" required value={f.amount} onChange={(e) => set({ amount: e.target.value })} />
+        </Field>
+        {buyer ? (
+          <Field label="Paid By" hint="From their own money, so no account changed">
+            <input readOnly value={buyer.name} className="!bg-[#f8fafc]" />
+          </Field>
+        ) : (
+          <Field label={two ? 'From Account' : 'Account'}>
+            <select required value={f.account} onChange={(e) => set({ account: e.target.value })}>
+              <AccountOptions keep={t.accountId} company={two ? 'all' : t.companyId} only={(a) => a.type !== 'Corporate Card' || c.kind === 'expense'} />
             </select>
           </Field>
         )}
@@ -283,9 +287,9 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             <ExtraCell {...cat} />
           </div>
         )}
-        {plain && (moved || !usd) && !(staff && pay.kind) && (
+        {taxed && (
           <>
-            {!c.invoiceId && (moved || !bill) && (
+            {gstShown && (
               <Field label="Inclusive GST (%)">
                 <input type="number" min="0" max="100" step="0.01" placeholder="0" value={f.gst} onChange={(e) => set({ gst: e.target.value })} />
               </Field>
@@ -297,7 +301,7 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
             )}
           </>
         )}
-        <Field label="UTR / Bank Ref" className="sm:col-span-2">
+        <Field label="UTR / Bank Ref" className={cells % 2 ? '' : 'sm:col-span-2'}>
           <input value={f.utr} onChange={(e) => set({ utr: e.target.value })} />
         </Field>
         <Field label="Narration / Notes" className="sm:col-span-2">
@@ -311,7 +315,10 @@ const EditForm: React.FC<{ t: Transaction; onDone: () => void }> = ({ t, onDone 
         </p>
       )}
       {inv && !moved && <OverInvoice due={due} bank={Number(f.amount) || 0} tds={Number(f.tds) || 0} onFix={(n) => set({ amount: String(n) })} />}
-      <AttachmentField value={file} onChange={setFile} />
+      <div className="space-y-1.5">
+        <p className="text-[12px] font-medium">Attachment</p>
+        <AttachmentField value={file} onChange={setFile} />
+      </div>
       <FormFoot onCancel={onDone} />
     </form>
   );
