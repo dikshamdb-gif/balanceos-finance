@@ -7,9 +7,10 @@ import { canWrite, isHosted, useDb as openDb } from '../lib/platform';
 import { useTrail, type Here, type View } from './trail';
 import { checkPassword, hasPassword, setPassword } from '../lib/password';
 import { interestAfter, loanLeft, loanPaid, loanTotal } from '../lib/loanMath';
+import { withSub, withoutSub } from '../lib/subfolders';
 import { invoiceFields } from '../lib/receipts';
 import { claimLeft, entriesOf, hidePay, isStaff, withSalary } from '../lib/staff';
-import { extraEntry, payBackEntries, salaryEntries, staffEditProblem, staffRemoval, type ExtraInput, type PayBackInput, type SalaryInput } from '../lib/staffPay';
+import { type Proof, extraEntry, payBackEntries, salaryEntries, staffEditProblem, staffRemoval, type ExtraInput, type PayBackInput, type SalaryInput } from '../lib/staffPay';
 import { barredRole, drawRefusal, dropPartners, hasWaiting, member, roleOf, withLogin, withPartner, withRolePartners } from '../lib/partners';
 import { detach, isReady, KINDS, mirrorOf, type BankChoice } from '../lib/categorize';
 import { importKey, type StatementRow } from '../lib/statement';
@@ -125,6 +126,8 @@ export interface TransactionPatch {
   /** Expense in an employee's folder only: what the pay was for, or '' for none. Left out, it stays. */
   staffPay?: StaffPay | '';
   staffMonth?: string;
+  /** Expense in an employee's folder only: a subfolder added by name, or '' for none. Left out, it stays. */
+  subId?: string;
 }
 
 export type InvoiceDraft = Omit<Invoice, 'id' | 'paidAmount' | 'status' | 'seq'>;
@@ -180,6 +183,9 @@ interface FinanceContextValue {
   paySalaries: (input: SalaryInput) => boolean;
   addStaffPay: (input: ExtraInput) => boolean;
   payBack: (input: PayBackInput) => boolean;
+  /** Adds a subfolder to an employee, or renames the one with this id. */
+  saveSub: (folderId: string, name: string, id?: string) => boolean;
+  removeSub: (folderId: string, id: string) => boolean;
   setSalary: (folderId: string, step: { from: string; amount: number; note: string }) => boolean;
   removeSalaryStep: (folderId: string, from: string) => boolean;
   addIncome: (input: IncomeInput) => boolean;
@@ -206,13 +212,13 @@ interface FinanceContextValue {
   updateBankAccount: (id: string, patch: Partial<AccountDraft>) => boolean;
   deleteBankAccount: (id: string) => boolean;
 
-  createFacility: (input: FacilityDraft) => boolean;
-  recordFacilityEvent: (input: { facilityId: string; amount: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string }) => boolean;
+  createFacility: (input: FacilityDraft & Proof) => boolean;
+  recordFacilityEvent: (input: { facilityId: string; amount: number; accountId: string; toAccountId?: string; date: string; utr: string; remarks: string } & Proof) => boolean;
   updateFacility: (id: string, patch: FacilityPatch) => boolean;
   deleteFacility: (id: string) => boolean;
 
-  createEmployeeLoan: (input: Omit<EmployeeLoan, 'id' | 'code' | 'recoveredAmount' | 'status' | 'events' | 'seq' | 'openingRecovered'> & { alreadyRecoveredAmount?: number; alreadyDisbursed: boolean }) => boolean;
-  recordEmployeeLoanRecovery: (input: { loanId: string; accountId: string; amount: number; channel: string; date: string; utr: string; remarks: string }) => boolean;
+  createEmployeeLoan: (input: Omit<EmployeeLoan, 'id' | 'code' | 'recoveredAmount' | 'status' | 'events' | 'seq' | 'openingRecovered'> & { alreadyRecoveredAmount?: number; alreadyDisbursed: boolean; utr?: string } & Proof) => boolean;
+  recordEmployeeLoanRecovery: (input: { loanId: string; accountId: string; amount: number; channel: string; date: string; utr: string; remarks: string } & Proof) => boolean;
   updateEmployeeLoan: (id: string, patch: LoanPatch) => boolean;
   deleteEmployeeLoan: (id: string) => boolean;
 
@@ -951,10 +957,21 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, some ? `${i.rows.length} salaries saved` : 'Salary saved');
   };
   const addStaffPay = (i: ExtraInput) =>
-    change('employeeLoans', (s) => {
+    change(i.pay ? 'employeeLoans' : 'transactions', (s) => {
       const t = extraEntry(s, i);
-      return typeof t === 'string' ? t : audit(addTxns(s, [t]), 'Employees', `${i.pay} paid`, `${t.party}, from ${accountName(s, i.accountId)}.`);
-    }, `${i.pay} saved`);
+      return typeof t === 'string' ? t : audit(addTxns(s, [t]), 'Employees', i.pay ? `${i.pay} paid` : 'Expense added', `${t.party}, from ${accountName(s, i.accountId)}.`);
+    }, i.pay ? `${i.pay} saved` : 'Expense saved');
+  const putFolder = (s: AppState, next: FolderItem | string, what: string) => (typeof next === 'string' ? next : audit({ ...s, folders: s.folders.map((f) => (f.id === next.id ? next : f)) }, 'Folders', what, next.name));
+  const saveSub = (folderId: string, name: string, id?: string) =>
+    change('transactions', (s) => {
+      const f = s.folders.find((x) => x.id === folderId);
+      return f ? putFolder(s, withSub(f, name, id || uid('sub')), id ? 'Subfolder renamed' : 'Subfolder added') : 'That folder no longer exists';
+    }, id ? 'Subfolder saved' : 'Subfolder created');
+  const removeSub = (folderId: string, id: string) =>
+    change('transactions', (s) => {
+      const f = s.folders.find((x) => x.id === folderId);
+      return f ? putFolder(s, withoutSub(f, id, s.transactions), 'Subfolder deleted') : 'That folder no longer exists';
+    }, 'Subfolder deleted', 'info');
   const payBack = (i: PayBackInput) =>
     change('transactions', (s) => {
       const items = payBackEntries(s, i);
@@ -1155,6 +1172,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         accountId: t.paidById ? '' : p.accountId,
         toAccountId,
         staffPay,
+        subId: t.type === 'Expense' && !t.paidById && !staffPay ? s.folders.find((f) => f.id === folderId)?.subs?.find((x) => x.id === (p.subId ?? t.subId))?.id : undefined,
         staffMonth: staffPay === 'Salary' ? p.staffMonth || t.staffMonth : t.type === 'Expense' ? undefined : t.staffMonth,
         amount,
         utr: p.utr.trim(),
@@ -1365,7 +1383,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, 'Account deleted', 'info');
 
   /* ---------- Borrow & lend ---------- */
-  const createFacility = (i: FacilityDraft) =>
+  const createFacility: FinanceContextValue['createFacility'] = ({ attachmentName, attachmentId, ...i }) =>
     change('borrowLend', (s) => {
       if ((i.interestAmount || 0) < 0) return 'Interest can not be negative';
       if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
@@ -1381,7 +1399,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const f: BorrowLendFacility = { ...i, id, code, settledAmount: 0, status: 'Active', events: [], seq: seqNow(), maturityDate: i.maturityDate || addMonths(i.disbursementDate, i.tenureMonths) };
       const [base, folderId] = inter ? [s, undefined] : withFolder(s, i.partyName, i.companyId);
       const next = addTxns({ ...base, facilities: [f, ...s.facilities] }, [
-        { date: i.disbursementDate, companyId: i.companyId, type, party: i.partyName.trim(), folderId, remarks: `${code} — ${i.purpose.trim() || `${i.nature} started`}`, accountId: i.accountId, toAccountId: inter ? i.toAccountId : undefined, amount: cleanAmount(i.principalAmount), utr: i.utr.trim(), facilityId: id, facilityAction: 'create' },
+        { date: i.disbursementDate, companyId: i.companyId, type, party: i.partyName.trim(), folderId, remarks: `${code} — ${i.purpose.trim() || `${i.nature} started`}`, accountId: i.accountId, toAccountId: inter ? i.toAccountId : undefined, amount: cleanAmount(i.principalAmount), utr: i.utr.trim(), facilityId: id, facilityAction: 'create', attachmentName, attachmentId },
       ]);
       return audit(next, 'Borrow & Lend', `${i.nature} added`, `${code} with ${i.partyName.trim()}, ${formatINR(i.principalAmount)}.`);
     }, 'Saved and balance updated');
@@ -1413,6 +1431,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           utr: i.utr.trim(),
           facilityId: f.id,
           facilityAction: 'event',
+          attachmentName: i.attachmentName,
+          attachmentId: i.attachmentId,
         },
       ]);
       const pref = f.nature === 'Borrowing' ? 'np-2' : 'np-3';
@@ -1436,7 +1456,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, 'Deleted with its entries; balances updated', 'info');
 
   /* ---------- Employee loans ---------- */
-  const createEmployeeLoan: FinanceContextValue['createEmployeeLoan'] = ({ alreadyDisbursed, alreadyRecoveredAmount, ...i }) =>
+  const createEmployeeLoan: FinanceContextValue['createEmployeeLoan'] = ({ alreadyDisbursed, alreadyRecoveredAmount, utr, attachmentName, attachmentId, ...i }) =>
     change('employeeLoans', (s) => {
       if (!i.employeeName.trim()) return 'Enter the employee name';
       if (!(i.principalAmount > 0)) return 'Enter an amount above zero';
@@ -1452,7 +1472,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       let next: AppState = { ...base, employeeLoans: [loan, ...s.employeeLoans] };
       if (!alreadyDisbursed)
         next = addTxns(next, [
-          { date: i.disbursementDate, companyId: i.companyId, type: 'Employee Loan', party: loan.employeeName, folderId, remarks: `${code} — Loan disbursed${i.purpose.trim() ? ` (${i.purpose.trim()})` : ''}`, accountId: i.disbursementAccountId, amount: cleanAmount(i.principalAmount), loanId: id, loanAction: 'disburse', utr: `LOAN-${code}` },
+          { date: i.disbursementDate, companyId: i.companyId, type: 'Employee Loan', party: loan.employeeName, folderId, remarks: `${code} — Loan disbursed${i.purpose.trim() ? ` (${i.purpose.trim()})` : ''}`, accountId: i.disbursementAccountId, amount: cleanAmount(i.principalAmount), loanId: id, loanAction: 'disburse', utr: utr?.trim() || `LOAN-${code}`, attachmentName, attachmentId },
         ]);
       return audit(next, 'Employee Loans', 'Loan added', `${code} for ${loan.employeeName}, ${formatINR(i.principalAmount)}.`);
     }, 'Loan added');
@@ -1468,7 +1488,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (i.amount > left + 0.005) return `${l.code} has only ${formatINR(left)} left to recover`;
       const [base, folderId] = withFolder(s, l.employeeName, l.companyId, 'employee');
       const next = addTxns(base, [
-        { date: i.date, companyId: l.companyId, type: 'Employee Loan', party: l.employeeName, folderId, remarks: i.remarks.trim() || `${l.code} — EMI #${l.events.length + 1} recovered`, accountId: i.accountId, amount: cleanAmount(i.amount), loanId: l.id, loanAction: 'recovery', channel: i.channel, utr: i.utr.trim() },
+        { date: i.date, companyId: l.companyId, type: 'Employee Loan', party: l.employeeName, folderId, remarks: i.remarks.trim() || `${l.code} — EMI #${l.events.length + 1} recovered`, accountId: i.accountId, amount: cleanAmount(i.amount), loanId: l.id, loanAction: 'recovery', channel: i.channel, utr: i.utr.trim(), attachmentName: i.attachmentName, attachmentId: i.attachmentId },
       ]);
       return audit(notify(next, { category: 'Banking & Imports', title: `${formatINR(i.amount)} recovered from ${l.employeeName} (${l.code}).`, targetPage: 'employee-loans' }, 'np-1'), 'Employee Loans', 'Recovery recorded', `${formatINR(i.amount)} from ${l.employeeName} (${l.code}).`);
     }, `Recovery of ${formatINR(i.amount)} recorded`);
@@ -1817,6 +1837,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         deletePartner,
         addFolder,
         updateFolder,
+        saveSub,
+        removeSub,
         deleteFolder,
         addTag,
         updateTag,

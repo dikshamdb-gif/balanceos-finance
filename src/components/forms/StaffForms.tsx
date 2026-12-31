@@ -9,6 +9,7 @@ import { currentMonthISO, formatDisplayDate, formatINR, formatMonthLabel, shiftM
 import { AccountOptions, EmptyState, Field, FormFoot, Section, Table, card, linkBtn } from '../ui/Kit';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
 import { ExpenseForm } from './EntryForms';
+import { Effect, MonthOptions } from './StaffDialog';
 import { BalancePreview, CompanyOptions, EmployeeLoanForm, FacilityForm, RecoveryForm, useAccountFor, useStartCompany, type FormProps } from './Forms';
 
 export type StaffKind = 'salary' | 'extra' | 'claim' | 'payback' | 'loan' | 'loan-back' | 'borrow' | 'raise';
@@ -26,29 +27,7 @@ const num = (s: string) => Number(s) || 0;
 const notCard = (a: { type: string }) => a.type !== 'Corporate Card';
 const first = (name: string) => name.trim().split(/\s+/)[0];
 
-export const MonthOptions: React.FC<{ from?: number; to?: number; keep?: string }> = ({ from = -12, to = 1, keep }) => {
-  const list = Array.from({ length: to - from + 1 }, (_, i) => shiftMonth(currentMonthISO(), to - i));
-  return (
-    <>
-      {(keep && !list.includes(keep) ? [keep, ...list] : list).map((m) => (
-        <option key={m} value={m}>
-          {formatMonthLabel(m)}
-        </option>
-      ))}
-    </>
-  );
-};
-
-/** Says in plain words what saving will do, so a wrong choice is seen before it is made. */
-export const Effect: React.FC<{ lines: Array<string | false | undefined> }> = ({ lines }) => {
-  const said = lines.filter(Boolean);
-  if (!said.length) return null;
-  return (
-    <p role="status" className="rounded-[8px] border border-[#bfdbfe] bg-[#eff6ff] px-3 py-2.5 text-[13px] text-[#1e3a8a]">
-      <b className="font-semibold">When you save:</b> {said.join(' ')}
-    </p>
-  );
-};
+export { MonthOptions };
 
 type Mine = FormProps & { who?: FolderItem };
 /** The company and the employee, for the forms that are about one person. */
@@ -377,24 +356,26 @@ export const PayBackForm: React.FC<Mine & { claimId?: string }> = ({ onDone, onC
 
 /* ---------- Appraisal ---------- */
 
-const RaiseForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
+export const RaiseForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
   const { state, setSalary } = useFinance();
   const { ensure } = useParties();
   const { w, folder, fields } = useWho(who);
   const [f, setF] = useState({ amount: '', from: currentMonthISO(), note: '' });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const now = folder ? salaryFor(folder, f.from) : 0;
+  const page = Boolean(tabs);
+  const Box = page ? Section : React.Fragment;
   const up = round2(num(f.amount) - now);
   return (
     <form
-      className="flex flex-1 flex-col gap-6"
+      className={page ? 'flex flex-1 flex-col gap-6' : 'space-y-4'}
       onSubmit={async (e) => {
         e.preventDefault();
         if (!folder) return void (await ensure(w.name, 'employee', w.company));
         if (setSalary(folder.id, { from: f.from, amount: num(f.amount), note: f.note })) onDone();
       }}
     >
-      <Section>
+      <Box>
         {tabs}
         <div className="grid gap-4 sm:grid-cols-2">
           {fields}
@@ -413,9 +394,9 @@ const RaiseForm: React.FC<Mine> = ({ onDone, onCancel, tabs, who }) => {
             <input placeholder="For example: Yearly appraisal" value={f.note} onChange={(e) => set({ note: e.target.value })} />
           </Field>
         </div>
-      </Section>
+      </Box>
       {folder && num(f.amount) > 0 && <Effect lines={[`${folder.name}'s salary is ${formatINR(num(f.amount))} from ${formatMonthLabel(f.from)}.`, 'No money moves, and salaries already paid stay as they are.', state.transactions.some((t) => t.staffPay === 'Salary' && t.folderId === folder.id && (t.staffMonth || '') >= f.from) && 'A month already paid at the old salary will show the difference as still to pay.']} />}
-      <div className="mt-auto">
+      <div className={page ? 'mt-auto' : ''}>
         <FormFoot onCancel={onCancel} />
       </div>
     </form>

@@ -1,13 +1,19 @@
 /** Turns what someone filled in for an employee into entries. A returned sentence says why it can not be saved. */
 import type { AppState, StaffPay, Transaction } from '../types/finance';
 import { formatINR, formatMonthLabel } from '../utils/format';
-import { round2 } from './ledger';
+import { gstInside, round2 } from './ledger';
 import { claimLeft, claimsOf, emisFor, loansOf, spread } from './staff';
 import { loanLeft } from './loanMath';
 
+/** The bill or slip kept with an entry. */
+export interface Proof {
+  attachmentName?: string;
+  attachmentId?: string;
+}
 export type NewEntry = Omit<Transaction, 'id' | 'txnCode' | 'updatedBy' | 'seq'>;
 type Books = Pick<AppState, 'folders' | 'transactions' | 'employeeLoans' | 'accounts'>;
 
+const proofOf = (i: Proof): Proof => ({ attachmentName: i.attachmentName, attachmentId: i.attachmentId });
 const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
 const money = (n: number) => (Number.isFinite(n) ? round2(n) : 0);
 /** Company pay leaves a bank or cash account of that same company. */
@@ -26,7 +32,7 @@ export interface SalaryRow {
   /** Pay back everything they are owed for company purchases along with it. */
   claims: boolean;
 }
-export interface SalaryInput {
+export interface SalaryInput extends Proof {
   companyId: string;
   accountId: string;
   date: string;
@@ -54,7 +60,7 @@ export function salaryEntries(s: Books, i: SalaryInput, newId: () => string): Ne
     if (emi < 0) return `${f.name}: EMI can not be negative`;
     if (emi > salary) return `${f.name}: EMI is more than the salary`;
     const base = { date: i.date, companyId: i.companyId, party: f.name, folderId: f.id, accountId: i.accountId, utr: i.utr.trim(), payId: newId(), staffMonth: i.month };
-    out.push({ ...base, type: 'Expense', staffPay: 'Salary', amount: salary, remarks: i.remarks.trim() || `Salary for ${label}` });
+    out.push({ ...base, type: 'Expense', staffPay: 'Salary', ...proofOf(i), amount: salary, remarks: i.remarks.trim() || `Salary for ${label}` });
     if (emi > 0) {
       // The loans that are due this month come first; a higher amount goes on to the others.
       const due = emisFor(s, f, i.month);
@@ -70,9 +76,13 @@ export function salaryEntries(s: Books, i: SalaryInput, newId: () => string): Ne
   return out;
 }
 
-export interface ExtraInput {
+export interface ExtraInput extends Proof {
   folderId: string;
-  pay: Exclude<StaffPay, 'Salary'>;
+  /** Left out for an expense in a subfolder added by name. */
+  pay?: Exclude<StaffPay, 'Salary'>;
+  subId?: string;
+  /** GST inside the amount, for such an expense. */
+  gstRate?: number;
   amount: number;
   accountId: string;
   date: string;
@@ -82,12 +92,14 @@ export interface ExtraInput {
 export function extraEntry(s: Books, i: ExtraInput): NewEntry | string {
   const f = s.folders.find((x) => x.id === i.folderId);
   if (!f) return 'Choose the employee';
+  const sub = i.pay ? undefined : f.subs?.find((x) => x.id === i.subId);
+  if (!i.pay && !sub) return 'Choose the subfolder';
   if (!(money(i.amount) > 0)) return 'Enter an amount above zero';
   if (!isDate(i.date)) return 'Enter a date';
-  return payer(s, i.accountId, f.companyId) || { date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Expense', staffPay: i.pay, amount: money(i.amount), utr: i.utr.trim(), remarks: i.remarks.trim() || i.pay };
+  return payer(s, i.accountId, f.companyId) || { date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Expense', staffPay: i.pay, subId: sub?.id, ...(sub && i.gstRate ? { gstInclusive: true, gstRate: i.gstRate, gstAmount: gstInside(money(i.amount), i.gstRate) } : {}), ...proofOf(i), amount: money(i.amount), utr: i.utr.trim(), remarks: i.remarks.trim() || i.pay || sub!.name };
 }
 
-export interface PayBackInput {
+export interface PayBackInput extends Proof {
   folderId: string;
   /** One expense, or '' for all of them, oldest first. */
   claimId: string;
@@ -106,7 +118,7 @@ export function payBackEntries(s: Books, i: PayBackInput): NewEntry[] | string {
   if (no) return no;
   const { parts, over } = spread(claimsOf(s.transactions, f.id).filter((c) => c.left > 0 && (!i.claimId || c.t.id === i.claimId)), money(i.amount));
   if (over > 0) return `Only ${formatINR(round2(money(i.amount) - over))} is left to pay back`;
-  return parts.map(({ row, amount }) => ({ date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Reimbursement', claimId: row.t.id, amount, utr: i.utr.trim(), remarks: i.remarks.trim() || `Paid back for ${row.t.party}` }));
+  return parts.map(({ row, amount }) => ({ date: i.date, companyId: f.companyId, party: f.name, folderId: f.id, accountId: i.accountId, type: 'Reimbursement', claimId: row.t.id, ...proofOf(i), amount, utr: i.utr.trim(), remarks: i.remarks.trim() || `Paid back for ${row.t.party}` }));
 }
 
 /** Why these entries can not simply be deleted, and what has to go with them. */

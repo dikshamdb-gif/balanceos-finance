@@ -3,7 +3,11 @@ import { Plus } from 'lucide-react';
 import { useFinance, type PermissionKey } from '../../context/FinanceContext';
 import { findFolder, partyGroups, type PartyKind } from '../../lib/parties';
 import type { FolderItem } from '../../types/finance';
+import { finds, subChoices, type SubChoice } from '../../lib/subfolders';
+import { formatINR } from '../../utils/format';
 import { Badge, TAG_TONE } from './Badge';
+
+type Option = { f: FolderItem; sub?: SubChoice };
 
 export const PARTY_NOUN: Record<PartyKind, string> = { client: 'client', vendor: 'vendor', employee: 'employee', party: 'party' };
 const PLURAL: Record<PartyKind, string> = { client: 'Clients', vendor: 'Vendors', employee: 'Employees', party: 'Folders' };
@@ -27,11 +31,14 @@ interface Props extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value
   area?: PermissionKey;
   /** In table cells: no note under the box. */
   compact?: boolean;
+  /** Offers an employee's subfolders ('Rohan – Salary') for money going out or coming in. */
+  dir?: 'in' | 'out';
+  onSub?: (folder: FolderItem, choice: SubChoice) => void;
 }
 
 /** A name box that lists only names with a folder, and adds a new one without leaving the screen. */
-export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange, area, compact, readOnly, onKeyDown, ...rest }) => {
-  const { state } = useFinance();
+export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange, area, compact, dir = 'out', onSub, readOnly, onKeyDown, ...rest }) => {
+  const { state, can } = useFinance();
   const { add } = useParties();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState(false);
@@ -44,10 +51,14 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
   const known = findFolder(state.folders, value, companyId);
   const q = typed ? value.trim().toLowerCase() : '';
   const groups = partyGroups(state, kind, companyId);
-  const hit = (f: FolderItem) => !q || f.name.toLowerCase().includes(q);
-  const main = groups.main.filter(hit);
+  /** An employee is one name until something is typed; then each subfolder is a line of its own. */
+  const spreadOut = (f: FolderItem): Option[] => {
+    const subs = q && onSub ? subChoices(state, f, dir, can) : [];
+    return subs.length ? subs.filter((sub) => finds(q, f.name, sub.label)).map((sub) => ({ f, sub })) : !q || f.name.toLowerCase().includes(q) ? [{ f }] : [];
+  };
+  const main = groups.main.flatMap(spreadOut);
   // Vendors in an employee list would only confuse; they still turn up in a search.
-  const other = kind === 'employee' && !q ? [] : groups.other.filter(hit);
+  const other = kind === 'employee' && !q ? [] : groups.other.flatMap(spreadOut);
   const options = [...main, ...other];
   const name = value.trim();
   const fresh = name && !known ? name : '';
@@ -58,7 +69,7 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
     if (!el || !r) return;
     const below = window.innerHeight - r.bottom - 12;
     const up = below < 220 && r.top > below;
-    const width = Math.min(Math.max(r.width, 260), window.innerWidth - 16);
+    const width = Math.min(Math.max(r.width, onSub ? 340 : 260), window.innerWidth - 16);
     el.style.width = `${width}px`;
     el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
     el.style.maxHeight = `${Math.min(320, up ? r.top - 12 : below)}px`;
@@ -87,8 +98,16 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
     setAt(-1);
     setOpen(true);
   };
-  const choose = (n: string) => {
-    onChange(n);
+  const choose = ({ f, sub }: Option) => {
+    if (sub) {
+      setOpen(false);
+      return onSub?.(f, sub);
+    }
+    onChange(f.name);
+    if (onSub && !q && subChoices(state, f, dir, can).length) {
+      setTyped(true);
+      return setAt(0);
+    }
     setOpen(false);
   };
   const addNew = async () => {
@@ -98,12 +117,16 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
     if (saved) onChange(saved);
     window.setTimeout(() => (quiet.current = false), 150);
   };
-  const row = (f: FolderItem, i: number) => {
+  const row = (o: Option, i: number) => {
+    const { f, sub } = o;
     const tag = state.tags.find((t) => t.id === f.tagId);
     return (
-      <div key={f.id} id={`${listId}-${i}`} data-at={i} role="option" aria-selected={f.id === known?.id} onClick={() => choose(f.name)} onMouseEnter={() => setAt(i)} className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 ${i === at ? 'bg-[#f1f5f9]' : ''} ${f.id === known?.id ? 'text-[#004cb6]' : ''}`}>
-        <span className="truncate">{f.name}</span>
-        {tag && <Badge label={tag.name} tone={TAG_TONE[tag.color]} />}
+      <div key={`${f.id}${sub?.kind || ''}${sub?.subId || ''}`} id={`${listId}-${i}`} data-at={i} role="option" aria-selected={f.id === known?.id} onClick={() => choose(o)} onMouseEnter={() => setAt(i)} className={`flex cursor-pointer items-center justify-between gap-3 px-3 py-2 ${i === at ? 'bg-[#f1f5f9]' : ''} ${f.id === known?.id ? 'text-[#004cb6]' : ''}`}>
+        <span className="truncate">
+          {f.name}
+          {sub && <span className="font-semibold"> – {sub.label}</span>}
+        </span>
+        {sub ? sub.open && <span className="shrink-0 text-[12px] font-normal text-[#92400e]">{formatINR(sub.open)} open</span> : tag && <Badge label={tag.name} tone={TAG_TONE[tag.color]} />}
       </div>
     );
   };
@@ -148,7 +171,7 @@ export const PartyPicker: React.FC<Props> = ({ kind, companyId, value, onChange,
           if (open && e.key === 'Enter' && at >= 0) {
             e.preventDefault();
             e.stopPropagation();
-            return at < options.length ? choose(options[at].name) : void addNew();
+            return at < options.length ? choose(options[at]) : void addNew();
           }
           onKeyDown?.(e);
         }}

@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useFinance } from '../../context/FinanceContext';
 import { bankAfterTds, gstInside, round2 } from '../../lib/ledger';
-import { same } from '../../lib/parties';
+import { findFolder, same } from '../../lib/parties';
+import { subChoices, type SubChoice } from '../../lib/subfolders';
+import type { FolderItem } from '../../types/finance';
 import { formatDisplayDate, formatINR, formatMoney, todayISO } from '../../utils/format';
 import { Icon } from '../ui/Icon';
 import { AccountOptions, AttachmentClip, AttachmentField, Field, FormFoot, OverInvoice, Section, linkBtn, type Attachment } from '../ui/Kit';
 import { PartyPicker, useParties } from '../ui/PartyPicker';
+import { StaffDialog } from './StaffDialog';
 import { BalancePreview, CompanyOptions, useStartAccount, useStartCompany, useAccountFor, type FormProps } from './Forms';
 
 const num = (s: string) => Number(s) || 0;
@@ -57,7 +60,8 @@ const slashDate = (d: string) => d.split('-').reverse().join('/');
 
 /** `paidBy` opens it for something an employee bought with their own money. */
 export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; companyId: string } }> = ({ onDone, onCancel, tabs, paidBy }) => {
-  const { addExpenses, pushToast } = useFinance();
+  const { state, can, addExpenses, pushToast } = useFinance();
+  const [pay, setPay] = useState<{ folder: FolderItem; start: SubChoice } | null>(null);
   const { ensure } = useParties();
   const startCompany = useStartCompany();
   const startAccount = useStartAccount();
@@ -96,6 +100,7 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
   const total = rows.reduce((n, r) => n + num(r.amount), 0);
   const cell = 'h-[30px] w-full rounded-[6px] border border-transparent bg-transparent px-1 text-[12px] font-medium placeholder:text-[#64748b] hover:border-[#e2e8f0] focus:border-[#0b63e5] focus:bg-white focus:!outline-none';
   return (
+    <>
     <form
       ref={form}
       className="flex flex-1 flex-col gap-6"
@@ -112,6 +117,9 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
         const used = rows.filter((r) => !blank(r));
         const bad = used.map((r) => problem(r, rows.indexOf(r))).find(Boolean);
         if (!used.length || bad) return pushToast(bad || 'Enter a vendor and an amount', 'error');
+        // An employee's own name does not say what the money was for.
+        const person = d.own ? undefined : used.map((r) => findFolder(state.folders, r.party, d.company)).find((x) => x && subChoices(state, x, 'out', can).length);
+        if (person) return pushToast(`Choose a subfolder for ${person.name}, for example ${person.name} – ${subChoices(state, person, 'out', can)[0].label}`, 'error');
         const employee = d.own ? await ensure(d.employee || '', 'employee', d.company) : '';
         if (d.own && !employee) return d.employee?.trim() ? undefined : pushToast('Choose the employee who paid', 'error');
         const names: string[] = [];
@@ -208,7 +216,7 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
                           <input type="date" aria-label={`Row ${n} date`} value={r.date} onChange={(e) => edit(r.key, { date: e.target.value })} className={cell} />
                         </td>
                         <td>
-                          <PartyPicker compact kind="vendor" companyId={d.company} data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} className={cell} />
+                          <PartyPicker compact kind="vendor" companyId={d.company} data-party={r.key} placeholder="Select or add..." aria-label={`Row ${n} vendor`} value={r.party} onChange={(party) => edit(r.key, { party })} onSub={d.own ? undefined : (f, c) => (edit(r.key, { party: '' }), setPay({ folder: f, start: c }))} className={cell} />
                         </td>
                         <td>
                           <input type="number" min="0" step="0.01" placeholder="Enter..." aria-label={`Row ${n} amount`} value={r.amount} onChange={(e) => edit(r.key, { amount: e.target.value })} className={`${cell} no-spin text-right`} />
@@ -279,11 +287,19 @@ export const ExpenseForm: React.FC<FormProps & { paidBy?: { name: string; compan
         />
       </div>
     </form>
+    <StaffDialog folder={pay?.folder} start={pay?.start} onClose={() => setPay(null)} onSaved={() => {
+      // Lines still being typed stay; an empty form has nothing more to do.
+      if (!rows.every(blank)) return;
+      clearDraft();
+      onDone();
+    }} />
+    </>
   );
 };
 
 export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const { state, addIncome } = useFinance();
+  const [pay, setPay] = useState<{ folder: FolderItem; start: SubChoice } | null>(null);
   const { ensure } = useParties();
   const company = useStartCompany();
   const account = useStartAccount();
@@ -297,6 +313,7 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
   const client = f.client.trim();
   const open = state.invoices.filter((i) => i.status !== 'Paid' && i.companyId === f.company && (!client || same(i.client, client)));
   return (
+    <>
     <form
       className="flex flex-1 flex-col gap-6"
       onSubmit={async (e) => {
@@ -344,6 +361,8 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
               required
               placeholder="Select or add a client"
               value={f.client}
+              dir="in"
+              onSub={(folder, c) => (set({ client: '' }), setPay({ folder, start: c }))}
               // An invoice of another client can not stay linked, nor the amounts it filled in.
               onChange={(client) => set({ client, ...(inv && !same(inv.client, client) ? { invoice: '', amount: '', tds: '', currency: 'INR' as const } : {}) })}
             />
@@ -418,5 +437,11 @@ export const IncomeForm: React.FC<FormProps> = ({ onDone, onCancel, tabs }) => {
         />
       </div>
     </form>
+    <StaffDialog folder={pay?.folder} start={pay?.start} onClose={() => setPay(null)} onSaved={() => {
+      if (f.amount) return;
+      clearDraft();
+      onDone();
+    }} />
+    </>
   );
 };
