@@ -19,6 +19,13 @@ Agreed work, done one at a time and only when asked for. Nothing here is started
 Suggested order: 1 and 2, then 8 and 7, 6 and 9, 4 and 5, 3, then a database, then 10 and 11.
 Before 3 and 11: Dashboard income, expense and profit still include GST, so profit would be wrong there too.
 
+## Design screens for Figma
+When a module is called final, hand over its screens in a form Figma can import and edit (SVG, or HTML for the html.to.design plugin).
+- Same UI as the app, taken from the real screens at 1440px wide.
+- Every new or changed screen of the module, with popups, empty and error states.
+- Clear file and layer names, one folder per module. Try one screen in Figma first.
+- Not before the module is called final.
+
 ## 1. Employee folder with sub-accounts
 - One folder per employee, inside the employee's own company. "What is this for?" decides how an entry counts.
 - Salary, Bonus, Compensation: expense, each shown separately.
